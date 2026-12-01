@@ -2030,7 +2030,8 @@ private struct SettingsCardBackground: View {
 
 /// Novedades versionadas (se muestra en Ajustes → Novedades).
 private enum NotchNews {
-    static let version = "v1.1.0"
+    /// Una sola fuente de verdad: la misma que usa el actualizador.
+    static let version = AppVersion.current
 
     struct Release: Identifiable {
         let version: String
@@ -2040,9 +2041,12 @@ private enum NotchNews {
     }
 
     static let releases: [Release] = [
+        Release(version: "v1.1.1", date: "1 dic 2026", bullets: [
+            "news.v111a"]),
         Release(version: "v1.1.0", date: "1 dic 2026", bullets: [
             "news.v110a", "news.v110b", "news.v110c", "news.v110d",
-            "news.v110e", "news.v110f", "news.v110g", "news.v110h"]),
+            "news.v110e", "news.v110f", "news.v110g", "news.v110h",
+            "news.v110i", "news.v110j", "news.v110k", "news.v110l"]),
         Release(version: "v1.0.0", date: "1 dic 2026", bullets: [
             "news.v100a", "news.v100b", "news.v100c", "news.v100d",
             "news.v100e", "news.v100f", "news.v100g"]),

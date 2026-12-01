@@ -94,10 +94,34 @@ Commits: imperativo en español, alcance primero.
 Ej.: `Shelf: prefill del reply al entregar a Codex`,
 `Motor: exclusiones para CursorUIViewService`.
 
+### Versionado continuo (obligatorio)
+
+Cada cambio —o cada grupo coherente de cambios— sube de versión. Nada
+queda «sin numerar»:
+
+1. **Incrementa `AppVersion.current`** (`Sources/NotchApp/Updater.swift`).
+   Es la única fuente: `NotchNews.version` (la que se ve en Ajustes →
+   Novedades) y el comprobador de actualizaciones la leen de ahí.
+2. **Añade la entrada en `NotchNews.releases`**
+   (`Sources/NotchApp/SettingsModal.swift`) con sus viñetas nuevas en
+   `NotchStrings.swift` (es + en; fr/de caen al español por el
+   fallback de `tr`).
+3. **Qué número toca**:
+   - `fix/*` → incremento de **parche** (v1.1.0 → v1.1.1).
+   - `feature/*` → incremento **menor** (v1.1.1 → v1.2.0).
+   - Hito grande / release público → **mayor** (→ v2.0.0) y merge a
+     `main`.
+4. El **release** es el merge `develop → main` con el mensaje
+   `Release vX.Y.Z → main: …`. El zip que se adjunta al release de
+   GitHub (`dist/NOTCH.zip`, con `Scripts/make-release.sh`) debe
+   compilarse DESDE ese merge, para que la app diga lo mismo que
+   Novedades.
+
 ### CI
 
-`.github/workflows/ci.yml` corre `swift build` + `swift test` en macos-14
-en cada push y PR. Un PR con CI en rojo no se mergea.
+`.github/workflows/ci.yml` corre `swift build` + `swift test` en macos-15
+con Xcode26 (el SDK con Liquid Glass) en cada push y PR. Un PR con CI en
+rojo no se mergea.
 
 ## Privacidad por diseño
 

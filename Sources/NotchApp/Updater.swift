@@ -4,8 +4,12 @@ import Foundation
 
 /// Versión de la app. Una sola fuente: la usan Ajustes → Novedades y
 /// el comprobador de actualizaciones.
+///
+/// OJO: sube en cada cambio o grupo de cambios (ver «Versionado
+/// continuo» en docs/DEVELOPER.md) y hay que añadir su entrada en
+/// `NotchNews.releases`.
 enum AppVersion {
-    static let current = "v1.1.0"
+    static let current = "v1.1.1"
 }
 
 /// Comprueba y aplica actualizaciones desde GitHub.
