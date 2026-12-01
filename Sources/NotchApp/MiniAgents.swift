@@ -1,4 +1,5 @@
 #if os(macOS)
+import Combine
 import NotchCore
 import SwiftUI
 
