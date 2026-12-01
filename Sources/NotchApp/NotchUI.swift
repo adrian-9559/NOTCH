@@ -192,6 +192,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 ScreenGrab.capture(to: path)
             }
         }
+        // --check-update: comprueba GitHub por el MISMO camino que el
+        // botón de Ajustes → Datos y deja el resultado en el log.
+        if CommandLine.arguments.contains("--check-update") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                NotchUpdater.check { outcome in
+                    switch outcome {
+                    case .upToDate:
+                        fputs("NOTCH-UPD check=ultima-version\n", stderr)
+                    case .release(let r):
+                        fputs("NOTCH-UPD check=nueva tag=\(r.tag_name) zip=\(r.zipURL?.lastPathComponent ?? "sin-zip")\n", stderr)
+                    case .commits(let d):
+                        fputs("NOTCH-UPD check=commits-\(d)\n", stderr)
+                    case .failure(let f):
+                        fputs("NOTCH-UPD check=fallo \(f)\n", stderr)
+                    }
+                }
+            }
+        }
         DistributedNotificationCenter.default().addObserver(
             forName: ScreenGrab.note, object: nil, queue: .main
         ) { note in
