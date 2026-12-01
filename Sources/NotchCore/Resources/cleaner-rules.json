@@ -1,0 +1,171 @@
+{
+  "version": "2026-12-01",
+  "source": "Auditoría real del disco (263G/460G). Solo rutas verificadas en el plan: NINGUNA inventada. La IA solo explica; este archivo decide qué se borra.",
+  "rules": [
+    {
+      "id": "caches-dev",
+      "focus": "caches",
+      "title": "Cachés de desarrollo",
+      "level": "safe",
+      "paths": [
+        "~/Library/Caches/com.microsoft.VSCode.ShipIt",
+        "~/Library/Caches/ms-playwright*",
+        "~/Library/Caches/org.swift.swiftpm",
+        "~/Library/Caches/uv",
+        "~/Library/Caches/next-swc",
+        "~/Library/Caches/node-gyp",
+        "~/Library/Caches/typescript",
+        "~/Library/Caches/bun",
+        "~/Library/Caches/pip",
+        "~/Library/Caches/pnpm",
+        "~/Library/Caches/CocoaPods",
+        "~/Library/Caches/electron"
+      ]
+    },
+    {
+      "id": "caches-apps",
+      "focus": "caches",
+      "title": "Cachés de apps",
+      "level": "safe",
+      "note": "Cachés de apps: se vuelven a descargar. Mejor con la app cerrada.",
+      "paths": [
+        "~/Library/Caches/com.spotify.client",
+        "~/Library/Caches/BraveSoftware",
+        "~/Library/Caches/com.brave.Browser",
+        "~/Library/Caches/Google",
+        "~/Library/Caches/com.epicgames.*",
+        "~/Library/Caches/com.facebook.ReactNative*",
+        "~/Library/Caches/com.oracle.java.*",
+        "~/Library/Caches/Steam*"
+      ]
+    },
+    {
+      "id": "xcode",
+      "focus": "xcode",
+      "title": "DerivedData y Archives",
+      "level": "safe",
+      "note": "DerivedData y Archives: Xcode los regenera.",
+      "paths": [
+        "~/Library/Developer/Xcode/DerivedData/*",
+        "~/Library/Developer/Xcode/Archives/*"
+      ]
+    },
+    {
+      "id": "toolchains",
+      "focus": "toolchains",
+      "title": "Cachés de gestores",
+      "level": "safe",
+      "note": "Cachés de gestores de paquetes (se rellenan solas).",
+      "paths": [
+        "~/.gradle/caches",
+        "~/.maestro/tests",
+        "~/.npm/_cacache"
+      ]
+    },
+    {
+      "id": "opencode-junk",
+      "focus": "opencode",
+      "title": "Log y snapshots",
+      "level": "safe",
+      "note": "Log y snapshots de OpenCode (los worktrees huérfanos los trata el motor aparte).",
+      "paths": [
+        "~/.local/share/opencode/log/*",
+        "~/.local/share/opencode/snapshot/*"
+      ]
+    },
+    {
+      "id": "android-avd",
+      "focus": "android",
+      "title": "Emulador Android",
+      "level": "confirm",
+      "note": "Imágenes del emulador: userdata (apps y cuentas) y snapshot de arranque.",
+      "paths": [
+        "~/.android/avd/Pixel_9_API36.avd/userdata-qemu.img.qcow2",
+        "~/.android/avd/Pixel_9_API36.avd/snapshots/default_boot/ram.bin"
+      ]
+    },
+    {
+      "id": "core-simulator",
+      "focus": "xcode",
+      "title": "Simuladores",
+      "level": "confirm",
+      "note": "Dispositivos del simulador: borrarlos obliga a crearlos otra vez.",
+      "paths": [
+        "~/Library/Developer/CoreSimulator/Devices/*"
+      ]
+    },
+    {
+      "id": "docker-disk",
+      "focus": "docker",
+      "title": "Disco de Docker",
+      "level": "confirm",
+      "note": "Disco de la VM: imágenes, contenedores y volúmenes. Solo si Docker Desktop no está instalado.",
+      "paths": [
+        "~/Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw"
+      ]
+    },
+    {
+      "id": "claude-vm",
+      "focus": "claude",
+      "title": "VM de Claude",
+      "level": "confirm",
+      "note": "Raíz de la VM de Claude: se vuelve a aprovisionar. No tocar si Claude está en uso.",
+      "paths": [
+        "~/Library/Application Support/Claude/vm_bundles/claudevm.bundle/rootfs.img"
+      ]
+    },
+    {
+      "id": "nvm-versions",
+      "focus": "node",
+      "title": "Versiones de nvm",
+      "level": "confirm",
+      "note": "Versiones de nvm: revisar cuál usas antes de borrar (alguna puede requerir sudo).",
+      "paths": [
+        "~/.nvm/versions/node/*"
+      ]
+    },
+    {
+      "id": "spotify-offline",
+      "focus": "no-toque",
+      "title": "Spotify offline",
+      "level": "danger",
+      "note": "30 G de música descargada: se pierde todo lo offline.",
+      "paths": [
+        "~/Library/Application Support/Spotify"
+      ]
+    },
+    {
+      "id": "steam-saves",
+      "focus": "no-toque",
+      "title": "Partidas de Steam",
+      "level": "danger",
+      "note": "Partidas guardadas.",
+      "paths": [
+        "~/Library/Application Support/Steam/userdata"
+      ]
+    },
+    {
+      "id": "opencode-db",
+      "focus": "no-toque",
+      "title": "Base de OpenCode",
+      "level": "danger",
+      "note": "Base de OpenCode en uso: solo se puede compactar (VACUUM), nunca borrar.",
+      "paths": [
+        "~/.local/share/opencode/opencode.db"
+      ]
+    },
+    {
+      "id": "system-excluded",
+      "focus": "no-toque",
+      "title": "Sistema (excluido)",
+      "level": "danger",
+      "note": "Excluido por diseño: fuera del home, pide root o es del sistema (cryptexd, swap, firmware).",
+      "paths": [
+        "/private/var/run/com.apple.security.cryptexd",
+        "/private/var/vm",
+        "/private/var/db",
+        "/private/var/tmp/aud"
+      ]
+    }
+  ]
+}

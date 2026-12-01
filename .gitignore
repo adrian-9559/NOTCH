@@ -4,3 +4,6 @@
 xcuserdata/
 DerivedData/
 .LumioClone/
+
+# Builds empaquetados (app + zip): se generan, no se versionan
+dist/
