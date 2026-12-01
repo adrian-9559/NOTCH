@@ -462,8 +462,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     @objc private func refreshNow() {
         store.refresh()
-        let n = store.active.count
-        statusItem.button?.title = n > 0 ? tr("menu.statusOn", n) : tr("menu.statusOff")
+        // El título del menú es FIJO («● NOTCH»): el contador de
+        // agentes hacía cambiar el ancho de la barra de menús con
+        // cada transición y era otro elemento que parpadear.
         checkDeliveryReminder()
     }
 

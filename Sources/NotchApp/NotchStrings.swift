@@ -441,7 +441,6 @@ enum NotchStrings {
             "menu.refresh": "Ver agentes ahora", "menu.quit": "Salir",
             "menu.hover": "Abrir al pasar el ratón",
             "menu.on": "Encendido", "menu.offDi": "Apagado",
-            "menu.statusOn": "● NOTCH (%d)", "menu.statusOff": "○ NOTCH",
         ],
         "en": [
             "tab.shelf": "Shelf", "tab.focus": "Focus", "tab.mac": "Mac",
@@ -816,7 +815,6 @@ enum NotchStrings {
             "menu.refresh": "Check agents now", "menu.quit": "Quit",
             "menu.hover": "Open on hover",
             "menu.on": "On", "menu.offDi": "Off",
-            "menu.statusOn": "● NOTCH (%d)", "menu.statusOff": "○ NOTCH",
         ],
         "fr": [
             "tab.shelf": "Casier", "tab.focus": "Focus", "tab.mac": "Mac",
@@ -1111,7 +1109,6 @@ enum NotchStrings {
             "menu.refresh": "Voir les agents", "menu.quit": "Quitter",
             "menu.hover": "Ouvrir au survol",
             "menu.on": "On", "menu.offDi": "Off",
-            "menu.statusOn": "● NOTCH (%d)", "menu.statusOff": "○ NOTCH",
         ],
         "de": [
             "tab.shelf": "Ablage", "tab.focus": "Fokus", "tab.mac": "Mac",
@@ -1406,7 +1403,6 @@ enum NotchStrings {
             "menu.refresh": "Agents jetzt ansehen", "menu.quit": "Beenden",
             "menu.hover": "Bei Hover öffnen",
             "menu.on": "An", "menu.offDi": "Aus",
-            "menu.statusOn": "● NOTCH (%d)", "menu.statusOff": "○ NOTCH",
         ],
     ]
 }
