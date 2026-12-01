@@ -13,6 +13,8 @@ final class NotchContext {
     let quickNote = QuickNoteStore()
     let music = MusicStore()
     let tasks = TaskStore()
+    /// Próxima entrega/examen (insignia de la navbar + aviso 24 h).
+    let deliveries = DeliveryStore()
     /// Portapapeles local (solo memoria), lo arranca AppDelegate.
     let clips = ClipStore()
     /// Hover de la navbar por polling (bocadillo), lo alimenta NotchUI.
@@ -47,6 +49,7 @@ enum MiniTabs {
                 (title: NotchTab.tiempo.rawValue, view: AnyView(WeatherView())),
                 (title: NotchTab.agenda.rawValue, view: AnyView(AgendaView())),
                 (title: NotchTab.launcher.rawValue, view: AnyView(LauncherView())),
+                (title: NotchTab.terminal.rawValue, view: AnyView(TerminalTabView())),
                 (title: NotchTab.activity.rawValue, view: AnyView(ActivityView())),
                 (title: NotchTab.agents.rawValue, view: AnyView(AgentsView(store: store))),
                 (title: NotchTab.music.rawValue, view: AnyView(MusicView(store: ctx.music))),

@@ -8,13 +8,21 @@ import SwiftUI
 final class SettingsWindowController: NSObject {
     static let shared = SettingsWindowController()
     private var window: NSWindow?
+    /// Se ejecuta cada vez que Ajustes se abre: sirve para retirar el
+    /// panel del notch (si no, el panel —nivel screenSaver— tapaba
+    /// la ventana de Ajustes).
+    static var onShow: (() -> Void)?
 
     func show() {
         if window == nil {
+            // --settings-tall: ventana alta (una sola captura ve la
+            // página entera, sin tener que simular scroll).
+            let tall = CommandLine.arguments.contains("--settings-tall")
+            let h: CGFloat = tall ? 1180 : 560
             let view = SettingsModalView()
             let w = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 700, height: 560),
-                styleMask: [.titled, .closable, .fullSizeContentView],
+                contentRect: NSRect(x: 0, y: 0, width: 760, height: h),
+                styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
                 backing: .buffered,
                 defer: false
             )
@@ -26,26 +34,78 @@ final class SettingsWindowController: NSObject {
             w.backgroundColor = .clear
             w.isOpaque = false
             w.hasShadow = true
+            // IMPRESCINDIBLE: cerrar con el ✕ nativo o con ⌘W llama a
+            // `close()`, y con `releasedWhenClosed` (true por defecto
+            // en ventanas creadas por código) la ventana se LIBERA
+            // mientras aquí sigue la referencia → el siguiente hover
+            // leía `isVisible` sobre memoria liberada y la app entera
+            // moría con SIGSEGV (era el «se cierra todo NOTCH»).
+            w.isReleasedWhenClosed = false
             w.contentView = NSHostingView(
                 rootView: view.environment(\.colorScheme, .dark)
             )
-            w.center()
+            if tall, let s = NSScreen.main {
+                w.setFrameOrigin(NSPoint(x: s.frame.midX - 380, y: s.frame.maxY - h - 4))
+            } else {
+                w.center()
+            }
             window = w
         }
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        Self.onShow?()
     }
 
     func hide() {
         window?.orderOut(nil)
     }
+
+    /// ¿Está visible? Mientras lo esté, el hover del notch no debe
+    /// reabrir el panel por encima de esta ventana.
+    var isVisible: Bool { window?.isVisible == true }
+
+    /// Posición guardada para volver atrás cuando el panel se cierra.
+    private var savedOrigin: NSPoint?
+
+    /// Baja la ventana por debajo del panel desplegado (que cuelga
+    /// del notch). `panelBottom` en coordenadas AppKit; se ignora si
+    /// la ventana no está visible o si ya está por debajo.
+    func moveBelow(panelBottom: CGFloat?) {
+        guard let w = window, w.isVisible, let bottom = panelBottom else { return }
+        if savedOrigin == nil { savedOrigin = w.frame.origin }
+        // Nunca por debajo del borde inferior de la pantalla.
+        let target = max(0, bottom - 12 - w.frame.height)
+        if w.frame.origin.y > target {
+            fputs("NOTCH-SET baja y=\(w.frame.origin.y) → \(target) (panelBottom=\(bottom))\n", stderr)
+            w.setFrameOrigin(NSPoint(x: w.frame.origin.x, y: target))
+        }
+    }
+
+    /// Vuelve a la posición original cuando el panel se retira.
+    func restorePosition() {
+        guard let w = window, let origin = savedOrigin else { return }
+        savedOrigin = nil
+        if w.isVisible {
+            fputs("NOTCH-SET vuelve y=\(w.frame.origin.y) → \(origin.y)\n", stderr)
+            w.setFrameOrigin(origin)
+        }
+    }
+
+    /// Cierra como el ✕ nativo o ⌘W (`performClose`): es el camino
+    /// que liberaba la ventana. Solo lo usan las pruebas de crash.
+    func performNativeClose() { window?.performClose(nil) }
 }
 
-/// Páginas del sidebar:7 apartados temáticos (antes12, con varias
-/// páginas de una sola tarjeta). Orden: lo esencial → lo visible →
-/// lo que hace → lo que avisa → lo que se conecta → lo que guarda.
+/// Páginas del sidebar: 8 apartados temáticos. Orden: lo esencial →
+/// lo visible → lo que hace → lo que avisa → lo que se conecta → lo
+/// que guarda./// Abrir una página concreta de Ajustes (la usa `--settings-page`
+/// para las capturas de verificación).
+extension Notification.Name {
+    static let notchShowSettingsPage = Notification.Name("notchShowSettingsPage")
+}
+
 private enum SettingsPage: String, CaseIterable, Identifiable {
-    case general, appearance, behavior, alerts, connections, data, news
+    case general, appearance, behavior, shortcuts, alerts, connections, data, news
     var id: String { rawValue }
 
     var icon: String {
@@ -53,6 +113,7 @@ private enum SettingsPage: String, CaseIterable, Identifiable {
         case .general: return "house.fill"
         case .appearance: return "paintpalette.fill"
         case .behavior: return "cursorarrow.click.2"
+        case .shortcuts: return "keyboard"
         case .alerts: return "bell.fill"
         case .connections: return "link"
         case .data: return "externaldrive.fill"
@@ -65,6 +126,7 @@ private enum SettingsPage: String, CaseIterable, Identifiable {
         case .general: return "set.general"
         case .appearance: return "set.appearance"
         case .behavior: return "set.behavior"
+        case .shortcuts: return "set.shortcuts"
         case .alerts: return "set.alerts"
         case .connections: return "set.connections"
         case .data: return "set.data"
@@ -90,6 +152,56 @@ struct SettingsModalView: View {
     @State private var tgStatus = ""
     @State private var tgOk = false
     @State private var waOpen = false
+    /// Grabador de teclas de la página Atajos.
+    @State private var recordingKey = false
+    @State private var keyMonitor: Any?
+    /// Texto del buscador del sidebar.
+    @State private var search = ""
+    /// Estado del comprobador de actualizaciones (GitHub).
+    private enum UpdateState: Equatable {
+        case idle, checking, working, upToDate, noInstall
+        case release(String)   // tag listo para instalar
+        case commits(String)   // fecha legible, sin release
+        case failed(String)
+    }
+    @State private var update: UpdateState = .idle
+    @State private var pendingRelease: NotchUpdater.Release?
+    /// Accesibilidad concedida (vive en vivo en la fila de Avisos).
+    @State private var axTrusted = ReplyService.shared.isTrusted
+    /// Foco de teclado en el sidebar (anillo visible al pulsar Tab).
+    @FocusState private var focusedNav: SettingsPage?
+
+    /// Índice de búsqueda: palabra → apartado. No busca dentro de los
+    /// valores sino en lo que el usuario suele llamar a cada cosa:
+    /// «telegram» vive en Avisos, «opacidad» en Apariencia, «atajo»
+    /// en Atajos… así no hace falta recordar dónde vive cada cosa.
+    private static let searchIndex: [(SettingsPage, [String])] = [
+        (.general, ["inicio", "home", "marca", "enlaces", "idioma", "language",
+                    "español", "english", "arranque", "login", "versión", "version",
+                    "salir", "cerrar", "quit", "terminar", "proceso", "kill"]),
+        (.appearance, ["color", "colores", "tema", "acento", "opacidad", "vidrio",
+                       "liquid", "glass", "pestañas", "pestaña", "orden", "navbar"]),
+        (.behavior, ["comportamiento", "clic", "ratón", "hover", "portapapeles",
+                     "clipboard", "copiar", "obsidian", "vault", "nota"]),
+        (.shortcuts, ["atajo", "atajos", "shortcut", "teclado", "tecla", "hotkey", "⌘"]),
+        (.alerts, ["aviso", "avisos", "alerta", "notificación", "notificaciones",
+                   "toast", "recordatorio", "telegram", "whatsapp", "duración", "duracion"]),
+        (.connections, ["conexión", "conexion", "calendario", "agenda", "google",
+                        "outlook", "ubicación", "ubicacion", "clima", "música",
+                        "musica", "music", "spotify", "fuente"]),
+        (.data, ["datos", "borrar", "exportar", "retención", "retencion",
+                 "almacenamiento", "disco", "privacidad", "términos", "terminos", "acerca"]),
+        (.news, ["novedades", "news", "cambio", "qué hay de nuevo"]),
+    ]
+
+    /// Apartados que responden a la búsqueda (vacío = todos).
+    private var searchResults: [SettingsPage] {
+        let q = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return SettingsPage.allCases }
+        return Self.searchIndex.filter { _, keys in
+            keys.contains { $0.lowercased().contains(q) || q.contains($0.lowercased()) }
+        }.map(\.0)
+    }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -97,112 +209,367 @@ struct SettingsModalView: View {
             Rectangle().fill(Color.white.opacity(0.08)).frame(width: 1)
             content
         }
-        .frame(width: 700, height: 560)
+        // La ventana manda: el contenido llena (760 de ancho, 560 de
+        // alto; con --settings-tall, más alto para capturas).
+        .frame(minWidth: 760, minHeight: 560)
         .background(SettingsCardBackground(liquid: settings.liquidGlass))
         .onAppear {
             launchLogin = LaunchAtLogin.isEnabled()
             refreshStorageSize()
         }
+        // Los permisos se conceden FUERA de la app (Ajustes del
+        // sistema): se releen aquí para que las píldoras del sidebar
+        // y la fila de Avisos se actualicen sin reabrir nada.
+        .task {
+            while !Task.isCancelled {
+                let t = ReplyService.shared.isTrusted
+                if t != axTrusted {
+                    axTrusted = t
+                    fputs("NOTCH-SNIFF permiso=\(t)\n", stderr)
+                }
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+            }
+        }
+        // --settings-page <id> (capturas de verificación).
+        .onReceive(NotificationCenter.default.publisher(for: .notchShowSettingsPage)) { note in
+            if let id = note.object as? String, let p = SettingsPage(rawValue: id) {
+                page = p
+                fputs("NOTCH-SET página=\(p.rawValue)\n", stderr)
+            }
+        }
     }
 
     // MARK: - Sidebar
 
+    /// Grupos del sidebar: cinco cabeceras en vez de ocho apartados
+    /// sueltos (misma cantidad de páginas, mucho más localizables).
+    private enum NavGroup: CaseIterable {
+        case general, interface, links, alerts, data
+        var pages: [SettingsPage] {
+            switch self {
+            case .general: return [.general, .news]
+            case .interface: return [.appearance, .behavior]
+            case .links: return [.shortcuts, .connections]
+            case .alerts: return [.alerts]
+            case .data: return [.data]
+            }
+        }
+        var titleKey: String {
+            switch self {
+            case .general: return "set.grp.general"
+            case .interface: return "set.grp.interface"
+            case .links: return "set.grp.links"
+            case .alerts: return "set.grp.alerts"
+            case .data: return "set.grp.data"
+            }
+        }
+    }
+
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 10) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(
-                            LinearGradient(colors: [settings.accent, settings.accent.opacity(0.65)],
-                                           startPoint: .top, endPoint: .bottom)
-                        )
-                        .frame(width: 32, height: 32)
-                        .shadow(color: settings.accent.opacity(0.45), radius: 9, y: 3)
-                    Image(systemName: "gearshape.fill")
-                        .font(.system(size: 15))
-                        .foregroundStyle(.white)
+            brand
+            searchField
+            if searchResults.isEmpty {
+                Text(tr("set.searchNone"))
+                    .font(.caption2)
+                    .foregroundStyle(Color.white.opacity(0.55))
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.vertical, 10)
+            } else {
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        if search.isEmpty {
+                            // Navegación agrupada (con cabeceras).
+                            ForEach(NavGroup.allCases, id: \.self) { g in
+                                groupHeader(g)
+                                ForEach(g.pages.filter { searchResults.contains($0) }) { p in
+                                    navRow(p)
+                                }
+                            }
+                        } else {
+                            // Buscando: resultados planos, sin grupos.
+                            ForEach(searchResults) { p in navRow(p) }
+                        }
+                    }
+                    .padding(.bottom, 10)
                 }
-                VStack(alignment: .leading, spacing: 0) {
-                    Text("NOTCH")
-                        .font(.notchMono(13))
-                        .foregroundStyle(.white)
-                        .kerning(1.5)
-                    Text(tr("set.subtitle"))
-                        .font(.notchMono(8))
-                        .foregroundStyle(Color.white.opacity(0.4))
-                }
+                // La lista ocupa el hueco que hay; el pie queda
+                // siempre abajo (si no, crecía con el contenido).
+                .frame(maxHeight: .infinity)
             }
-            .padding(.horizontal, 14)
-            .padding(.top, 16)
-            .padding(.bottom, 12)
+            Spacer(minLength: 0)
+            statusFooter
+        }
+        .frame(width: 212)
+        .background(Color.white.opacity(0.028))
+    }
 
-            ForEach(SettingsPage.allCases) { p in
-                let sel = page == p
+    // MARK: - Piezas del sidebar
+
+    private var brand: some View {
+        HStack(spacing: 10) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(
+                        LinearGradient(colors: [settings.accent, settings.accent.opacity(0.65)],
+                                       startPoint: .top, endPoint: .bottom)
+                    )
+                    .frame(width: 32, height: 32)
+                    .shadow(color: settings.accent.opacity(0.45), radius: 9, y: 3)
+                Image(systemName: "gearshape.fill")
+                    .font(.system(size: 15))
+                    .foregroundStyle(.white)
+            }
+            VStack(alignment: .leading, spacing: 0) {
+                Text("NOTCH")
+                    .font(.notchMono(13))
+                    .foregroundStyle(.white)
+                    .kerning(1.5)
+                Text(tr("set.subtitle"))
+                    .font(.notchMono(8))
+                    .foregroundStyle(Color.white.opacity(0.55))
+            }
+            Spacer(minLength: 0)
+            Text(NotchNews.version)
+                .font(.notchMono(8))
+                .foregroundStyle(settings.accent)
+                .padding(.horizontal, 6).padding(.vertical, 2)
+                .background(Capsule().fill(settings.accent.opacity(0.15)))
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 16)
+        .padding(.bottom, 12)
+        .accessibilityElement(children: .combine)
+    }
+
+    /// Búsqueda: mientras se escribe, el sidebar se queda solo con
+    /// los apartados que responden; Intro abre el primero y Esc
+    /// limpia (flujo de teclado sin tocar el ratón).
+    private var searchField: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 10))
+                .foregroundStyle(Color.white.opacity(0.55))
+            TextField("", text: $search,
+                      prompt: Text(tr("set.search"))
+                        .foregroundStyle(Color.white.opacity(0.45)))
+                .textFieldStyle(.plain)
+                .font(.system(size: 11))
+                .foregroundStyle(.white)
+                .onSubmit {
+                    if let first = searchResults.first { page = first }
+                }
+                .onExitCommand { search = "" }
+                .accessibilityLabel(tr("set.search"))
+                .accessibilityHint(tr("set.searchHint"))
+            if !search.isEmpty {
                 Button {
-                    page = p
+                    search = ""
                 } label: {
-                    HStack(spacing: 9) {
-                        Image(systemName: p.icon)
-                            .font(.system(size: 12))
-                            .frame(width: 24, height: 24)
-                            .background(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .fill(sel ? settings.accent.opacity(0.28)
-                                           : (hoveredPage == p ? Color.white.opacity(0.09) : Color.white.opacity(0.06)))
-                            )
-                            .foregroundStyle(sel ? .white : Color.white.opacity(0.6))
-                        Text(tr(p.titleKey).capitalized)
-                            .font(.system(size: 12, weight: sel ? .semibold : .regular))
-                            .foregroundStyle(sel ? .white : Color.white.opacity(0.7))
-                        Spacer()
-                    }
-                    .padding(.horizontal, 10).padding(.vertical, 6)
-                    .background(
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .fill(sel ? Color.white.opacity(0.10)
-                                   : (hoveredPage == p ? Color.white.opacity(0.05) : Color.clear))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .stroke(sel ? settings.accent.opacity(0.40) : Color.clear, lineWidth: 1)
-                    )
-                    .overlay(alignment: .leading) {
-                        // Indicador de selección pegado al filo izquierdo.
-                        RoundedRectangle(cornerRadius: 1.5)
-                            .fill(sel ? settings.accent : Color.clear)
-                            .frame(width: 3, height: 20)
-                            .padding(.leading, -6)
-                    }
-                    .contentShape(Rectangle())
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 10))
+                        .foregroundStyle(Color.white.opacity(0.55))
+                        .frame(width: 16, height: 16)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .onHover { h in if h { hoveredPage = p } else if hoveredPage == p { hoveredPage = nil } }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 1)
+                .accessibilityLabel(tr("set.searchClear"))
             }
-            Spacer()
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 7)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color.white.opacity(search.isEmpty ? 0.05 : 0.09))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(Color.white.opacity(0.12), lineWidth: 1)
+        )
+        .padding(.horizontal, 14)
+        .padding(.bottom, 8)
+        .onChange(of: search) { _, _ in
+            let r = searchResults
+            if !r.isEmpty && !r.contains(page) { page = r[0] }
+        }
+    }
+
+    /// Cabecera de grupo («GENERAL», «AVISOS…») con el acento.
+    private func groupHeader(_ g: NavGroup) -> some View {
+        Text(tr(g.titleKey).uppercased())
+            .font(.notchMono(8))
+            .foregroundStyle(settings.accent.opacity(0.85))
+            .kerning(1.2)
+            .padding(.horizontal, 16)
+            .padding(.top, 10)
+            .padding(.bottom, 3)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    /// Fila de una página: icono, título y selección; con foco de
+    /// teclado visible (sin esto, Tab no se veía por dónde ibas).
+    private func navRow(_ p: SettingsPage) -> some View {
+        let sel = page == p
+        return Button {
+            page = p
+        } label: {
+            HStack(spacing: 9) {
+                Image(systemName: p.icon)
+                    .font(.system(size: 12))
+                    .frame(width: 24, height: 24)
+                    .background(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(sel ? settings.accent.opacity(0.28)
+                                   : (hoveredPage == p ? Color.white.opacity(0.10) : Color.white.opacity(0.06)))
+                    )
+                    .foregroundStyle(sel ? .white : Color.white.opacity(0.7))
+                Text(tr(p.titleKey))
+                    .font(.system(size: 12, weight: sel ? .semibold : .regular))
+                    .foregroundStyle(sel ? .white : Color.white.opacity(0.8))
+                Spacer()
+                if sel {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(settings.accent)
+                }
+            }
+            .padding(.horizontal, 10).padding(.vertical, 7)
+            .frame(minHeight: 30)
+            .background(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(sel ? Color.white.opacity(0.10)
+                           : (hoveredPage == p ? Color.white.opacity(0.05) : Color.clear))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .stroke(sel ? settings.accent.opacity(0.40) : Color.clear, lineWidth: 1)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(NavRowStyle(selected: sel, accent: settings.accent))
+        .focused($focusedNav, equals: p)
+        // Anillo de foco: Tab navega entre apartados y se VE dónde
+        // estás (sin esto la navegación por teclado era invisible).
+        .overlay {
+            if focusedNav == p {
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .stroke(Color.white.opacity(0.9), lineWidth: 2)
+                    .padding(-2)
+                    .allowsHitTesting(false)
+            }
+        }
+        .onHover { h in if h { hoveredPage = p } else if hoveredPage == p { hoveredPage = nil } }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 1)
+        .accessibilityLabel(tr(p.titleKey))
+        .accessibilityAddTraits(sel ? [.isSelected] : [])
+    }
+
+    /// Pie: permisos a la vista (clic = ir a su apartado), salida y
+    /// garantía local. Todo lo que antes estaba escondido en una
+    /// página, ahora a un clic de cualquier sitio.
+    private var statusFooter: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            statusRow(ok: axTrusted, label: tr("set.stAx"), target: .alerts)
+            statusRow(ok: calService.auth == .granted, label: tr("set.stCal"),
+                      target: .connections)
+            Button { confirmQuit() } label: {
+                HStack(spacing: 7) {
+                    Image(systemName: "power")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(Color(hex: "E0574B"))
+                    Text(tr("set.quit"))
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Color.white.opacity(0.85))
+                    Spacer()
+                }
+                .padding(.horizontal, 10).padding(.vertical, 7)
+                .frame(minHeight: 30)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.white.opacity(0.06))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(Color.white.opacity(0.12), lineWidth: 1)
+                )
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(tr("set.quit"))
+            .accessibilityHint(tr("set.quitSub"))
             HStack(spacing: 6) {
                 Circle().fill(Color.green).frame(width: 7, height: 7)
                     .shadow(color: Color.green.opacity(0.6), radius: 4)
                 Text(tr("set.local"))
                     .font(.notchMono(8))
-                    .foregroundStyle(Color.white.opacity(0.4))
+                    .foregroundStyle(Color.white.opacity(0.55))
+                Spacer()
             }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 14)
         }
-        .frame(width: 212)
-        .background(Color.white.opacity(0.028))
+        .padding(.horizontal, 14)
+        .padding(.top, 8)
+        .padding(.bottom, 12)
+        .overlay(alignment: .top) {
+            Rectangle().fill(Color.white.opacity(0.08)).frame(height: 1)
+        }
+    }
+
+    /// Fila de estado a ancho completo: etiqueta a la izquierda y
+    /// estado a la derecha. Las cápsulas compactas se partían en dos
+    /// líneas («Accesibilid / ad») y el objetivo de clic era pequeño.
+    private func statusRow(ok: Bool, label: String, target: SettingsPage) -> some View {
+        let tint = ok ? Color.green : Color(hex: "F2B33D")
+        return Button { page = target } label: {
+            HStack(spacing: 6) {
+                Circle().fill(tint).frame(width: 7, height: 7)
+                    .shadow(color: tint.opacity(0.55), radius: 3)
+                Text(label)
+                    .font(.notchMono(9))
+                    .foregroundStyle(Color.white.opacity(0.8))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                Spacer(minLength: 4)
+                Text(ok ? tr("set.stOk") : tr("set.stNeed"))
+                    .font(.notchMono(9))
+                    .foregroundStyle(tint)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            .padding(.horizontal, 9).padding(.vertical, 7)
+            .frame(minHeight: 26)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.white.opacity(0.05))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .stroke(tint.opacity(0.28), lineWidth: 1)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(label): \(ok ? tr("set.stOk") : tr("set.stNeed"))")
+        .accessibilityHint(tr("set.stHint"))
     }
 
     // MARK: - Contenido
 
     private var content: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
+            HStack(spacing: 11) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(settings.accent.opacity(0.18))
+                        .frame(width: 30, height: 30)
+                    Image(systemName: page.icon)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(settings.accent)
+                }
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 7) {
-                        Text(tr(page.titleKey).capitalized)
+                        Text(tr(page.titleKey))
                             .font(.system(size: 17, weight: .bold))
                             .foregroundStyle(.white)
                         RoundedRectangle(cornerRadius: 1.5)
@@ -211,7 +578,7 @@ struct SettingsModalView: View {
                     }
                     Text(pageSubtitle)
                         .font(.system(size: 11))
-                        .foregroundStyle(Color.white.opacity(0.45))
+                        .foregroundStyle(Color.white.opacity(0.6))
                 }
                 Spacer()
                 Button {
@@ -219,33 +586,45 @@ struct SettingsModalView: View {
                 } label: {
                     Image(systemName: "xmark")
                         .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(Color.white.opacity(hoverClose ? 0.9 : 0.55))
-                        .frame(width: 26, height: 26)
+                        .foregroundStyle(Color.white.opacity(hoverClose ? 0.9 : 0.65))
+                        .frame(width: 30, height: 30)
                         .background(
                             Circle().fill(hoverClose ? Color.white.opacity(0.10) : Color.white.opacity(0.05))
                         )
+                        .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
                 .onHover { hoverClose = $0 }
+                .accessibilityLabel(tr("set.close"))
+                .help(tr("set.close"))
             }
             .padding(.horizontal, 20)
             .padding(.top, 18)
             .padding(.bottom, 12)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    switch page {
-                    case .general: generalPage
-                    case .appearance: appearancePage
-                    case .behavior: behaviorPage
-                    case .alerts: alertsPage
-                    case .connections: connectionsPage
-                    case .data: dataPage
-                    case .news: newsPage
+            ScrollViewReader { sv in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        switch page {
+                        case .general: generalPage
+                        case .appearance: appearancePage
+                        case .behavior: behaviorPage
+                        case .shortcuts: shortcutsPage
+                        case .alerts: alertsPage
+                        case .connections: connectionsPage
+                        case .data: dataPage
+                        case .news: newsPage
+                        }
                     }
+                    .padding(.horizontal, 20)
+                    .padding(.top, 2)
+                    .padding(.bottom, 28)
+                    .id(page)
                 }
-                .padding(.horizontal, 20)
-                .padding(.top, 2)
-                .padding(.bottom, 28)
+                // Cambiar de apartado vuelve arriba: si no, se quedaba
+                // donde había quedado el anterior (y parecía vacío).
+                .onChange(of: page) { _, _ in
+                    withAnimation(.snappy(duration: 0.2)) { sv.scrollTo(page, anchor: .top) }
+                }
             }
         }
     }
@@ -259,18 +638,16 @@ struct SettingsModalView: View {
 
     // MARK: - General
 
-    /// Lo esencial junto: marca y enlaces, idioma, música y arranque.
+    /// Lo esencial junto: marca y enlaces, idioma y arranque. La
+    /// fuente de música se fue a Conexiones (es una conexión, no una
+    /// preferencia general).
     private var generalPage: some View {
         VStack(spacing: 12) {
             homePage
             languagePage
-            musicPage
-            SettingsCard(label: tr("set.startup"), icon: "power", accent: settings.accent) {
-                IconToggleRow(icon: "power", label: tr("set.login"), subtitle: tr("set.loginSub"), isOn: $launchLogin, accent: settings.accent) {
-                    LaunchAtLogin.set(launchLogin)
-                    launchLogin = LaunchAtLogin.isEnabled()
-                }
-            }
+            // «Abrir al iniciar sesión» vive en Comportamiento: es
+            // una conducta, no una preferencia general. Y «Terminar
+            // NOTCH» está en el pie del sidebar, visible siempre.
         }
     }
 
@@ -438,15 +815,39 @@ struct SettingsModalView: View {
 
     // MARK: - Comportamiento
 
+    /// Comportamiento (rediseñado desde cero): primero CÓMO reacciona
+    /// el panel (ratón, retardo, tamaño), después cuándo arranca y
+    /// qué contesta solo; al final, los datos ajenos (portapapeles,
+    /// vault). «Abrir al iniciar sesión» vive aquí: es conducta.
     private var behaviorPage: some View {
         VStack(spacing: 12) {
-            SettingsCard(label: tr("set.behavior"), icon: "cursorarrow.click.2", accent: settings.accent) {
+            //1 · Interacción con el notch.
+            SettingsCard(label: tr("set.interaction"), icon: "cursorarrow.click.2", accent: settings.accent) {
                 VStack(spacing: 2) {
-                    IconToggleRow(icon: "cursorarrow.motionlines", label: tr("set.hover"), subtitle: tr("set.hoverSub"), isOn: $hoverOpen, accent: settings.accent) {
+                    IconToggleRow(icon: "cursorarrow.motionlines", label: tr("set.hover"),
+                                  subtitle: tr("set.hoverSub"), isOn: $hoverOpen, accent: settings.accent) {
                         UserDefaults.standard.set(hoverOpen, forKey: "notchHoverOpen")
                     }
+                    Divider().background(Color.white.opacity(0.07))
+                    // Cuánto debe quedarse el ratón antes de abrir
+                    // (0 = el histéresis base de0,24 s).
+                    DurationRow(label: tr("set.hoverDelay"), value: $settings.hoverDelay,
+                                range: 0...3, step: 1, accent: settings.accent, suffix: " s")
+                    Divider().background(Color.white.opacity(0.07))
+                    // Por encima de esta altura el contenido hace scroll.
+                    DurationRow(label: tr("set.panelMax"), value: $settings.panelMaxHeight,
+                                range: 240...560, step: 20, accent: settings.accent, suffix: " pt")
                 }
             }
+            //2 · Arranque.
+            SettingsCard(label: tr("set.startup"), icon: "power", accent: settings.accent) {
+                IconToggleRow(icon: "power", label: tr("set.login"), subtitle: tr("set.loginSub"),
+                              isOn: $launchLogin, accent: settings.accent) {
+                    LaunchAtLogin.set(launchLogin)
+                    launchLogin = LaunchAtLogin.isEnabled()
+                }
+            }
+            //3 · Respuesta automática a los agentes.
             SettingsCard(label: tr("set.autosend"), icon: "paperplane.fill", accent: settings.accent) {
                 VStack(spacing: 6) {
                     IconToggleRow(icon: "bolt.fill", label: tr("set.autosend"), subtitle: tr("set.autosendSub"), isOn: $autoSend, accent: settings.accent) {
@@ -464,7 +865,9 @@ struct SettingsModalView: View {
                     }
                 }
             }
+            //4 · Portapapeles local.
             clipboardPage
+            //5 · Notas: vault de Obsidian.
             SettingsCard(label: tr("set.vault"), icon: "folder.fill", accent: settings.accent) {
                 NotchTextField(
                     placeholder: tr("set.vaultPh"), text: $vaultPath,
@@ -496,6 +899,8 @@ struct SettingsModalView: View {
                     IconToggleRow(icon: "bell.badge.fill", label: tr("set.reminders"), subtitle: tr("set.remindersSub"), isOn: $settings.remindersEnabled, accent: settings.accent) {}
                     Divider().background(Color.white.opacity(0.07))
                     IconToggleRow(icon: "bubble.left.fill", label: tr("set.msgToast"), subtitle: tr("set.msgToastSub"), isOn: $settings.msgToastEnabled, accent: settings.accent) {}
+                    Divider().background(Color.white.opacity(0.07))
+                    axRow
                 }
             }
             // Apartado: cuánto dura cada aviso.
@@ -598,8 +1003,6 @@ struct SettingsModalView: View {
         VStack(spacing: 12) {
             SettingsCard(label: tr("set.clipboard"), icon: "clipboard.fill", accent: settings.accent) {
                 VStack(spacing: 2) {
-                    IconToggleRow(icon: "command", label: tr("set.clipHotkey"), subtitle: tr("set.clipHotkeySub"), isOn: $settings.clipHotkeyEnabled, accent: settings.accent) {}
-                    Divider().background(Color.white.opacity(0.07))
                     IconToggleRow(icon: "doc.on.clipboard.fill", label: tr("set.clipAutoPaste"), subtitle: tr("set.clipAutoPasteSub"), isOn: $settings.clipAutoPaste, accent: settings.accent) {
                         if settings.clipAutoPaste, !ReplyService.shared.isTrusted {
                             ReplyService.shared.requestTrust()
@@ -635,6 +1038,91 @@ struct SettingsModalView: View {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy") {
             NSWorkspace.shared.open(url)
         }
+    }
+
+    // MARK: - Atajos
+
+    /// Atajos configurables: la tecla del portapapeles (con grabador
+    /// de teclas: pulsa cualquier tecla y queda en doble toque) y la
+    /// nota rápida (informativo).
+    private var shortcutsPage: some View {
+        VStack(spacing: 12) {
+            // La tarjeta es del ATAJO, no del portapaveles en sí: con
+            // el mismo título que la de Comportamiento se perdían las
+            // dos tras leerlas como una sola.
+            SettingsCard(label: tr("set.clipHotkey"), icon: "keyboard.fill", accent: settings.accent) {
+                VStack(spacing: 2) {
+                    IconToggleRow(icon: "command", label: tr("set.clipHotkey"),
+                                  subtitle: tr("set.clipHotkeySub"),
+                                  isOn: $settings.clipHotkeyEnabled, accent: settings.accent) {}
+                    Divider().background(Color.white.opacity(0.07))
+                    HStack(spacing: 8) {
+                        Text(tr("set.hkCurrent"))
+                            .font(.caption2)
+                            .foregroundStyle(Color.white.opacity(0.5))
+                        Text(currentHotkeyLabel)
+                            .font(.notchMono(11))
+                            .foregroundStyle(settings.accent)
+                        Spacer()
+                        Button(recordingKey ? tr("set.hkListening") : tr("set.hkCapture")) {
+                            if recordingKey { stopKeyRecording() } else { startKeyRecording() }
+                        }
+                        .buttonStyle(NotchGhostButton(size: .small, tint: settings.accent))
+                    }
+                    .padding(.vertical, 4)
+                    if !settings.clipHotkeyKey.isEmpty {
+                        Divider().background(Color.white.opacity(0.07))
+                        HStack {
+                            Button(tr("set.hkRestore")) { settings.clipHotkeyKey = "" }
+                                .buttonStyle(NotchGhostButton(size: .small, tint: settings.accent))
+                            Spacer()
+                        }
+                    }
+                    Divider().background(Color.white.opacity(0.07))
+                    Text(tr("set.hkHint"))
+                        .font(.caption2)
+                        .foregroundStyle(Color.white.opacity(0.45))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            SettingsCard(label: tr("set.hkNote"), icon: "hand.raised.fill", accent: settings.accent) {
+                Text(tr("set.hkNoteSub"))
+                    .font(.caption2)
+                    .foregroundStyle(Color.white.opacity(0.55))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .onDisappear { stopKeyRecording() }
+    }
+
+    /// Etiqueta de la tecla actual: legado (doble ⌘) o la elegida.
+    private var currentHotkeyLabel: String {
+        settings.clipHotkeyKey.isEmpty
+            ? tr("set.hkKey⌘")
+            : "«\(settings.clipHotkeyKey)» ×2"
+    }
+
+    /// Grabador local: consume la próxima tecla (no se filtra a
+    /// ninguna app); Esc cancela. La tecla se guarda en doble toque.
+    private func startKeyRecording() {
+        stopKeyRecording()
+        recordingKey = true
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { ev in
+            if ev.keyCode == 53 { // Esc
+                self.stopKeyRecording()
+                return nil
+            }
+            guard let ch = ev.charactersIgnoringModifiers, !ch.isEmpty else { return nil }
+            self.settings.clipHotkeyKey = String(ch.prefix(1)).lowercased()
+            self.stopKeyRecording()
+            return nil
+        }
+    }
+
+    private func stopKeyRecording() {
+        if let m = keyMonitor { NSEvent.removeMonitor(m) }
+        keyMonitor = nil
+        recordingKey = false
     }
 
     // MARK: - Conexiones
@@ -702,6 +1190,9 @@ struct SettingsModalView: View {
                     }
                 }
             }
+            // Fuente de música: es una conexión con el reproductor,
+            // no una preferencia general (antes vivía en General).
+            musicPage
         }
         .onAppear {
             CalService.shared.refreshStatus()
@@ -754,10 +1245,186 @@ struct SettingsModalView: View {
                 Text(dataSummary)
                     .font(.notchMono(9)).foregroundStyle(Color.white.opacity(0.4))
             }
+            // Mantimiento: actualizar desde GitHub o desinstalar.
+            // Va antes que el texto legal: es lo que se usa, no lo que se lee.
+            updateCard
+            uninstallCard
             // Texto legal junto a los datos (antes, dos páginas sueltas).
             aboutPage
             termsPage
         }
+    }
+
+    // MARK: - Mantimiento (GitHub)
+
+    /// ¿Se puede auto-instalar? Solo si la app vive en Aplicaciones:
+    /// sustituir un build de desarrollo no tendría sentido.
+    private var canAutoUpdate: Bool {
+        Bundle.main.bundleURL.path.contains("/Applications/")
+    }
+
+    private var updateStatusText: String {
+        switch update {
+        case .idle: return tr("set.updateHint")
+        case .checking: return tr("set.updateChecking")
+        case .working: return tr("set.updateWorking")
+        case .upToDate: return tr("set.updateNone")
+        case .noInstall: return tr("set.updateNoInstall")
+        case .release(let tag): return tr("set.updateNew", tag)
+        case .commits(let date): return tr("set.updateCommits", date)
+        case .failed: return tr("set.updErr")
+        }
+    }
+
+    /// Actualizaciones: compara con GitHub y ofrece instalar.
+    private var updateCard: some View {
+        SettingsCard(label: tr("set.update"), icon: "arrow.triangle.2.circlepath", accent: settings.accent) {
+            HStack(spacing: 10) {
+                Image(systemName: "shippingbox.fill")
+                    .font(.system(size: 12))
+                    .foregroundStyle(settings.accent)
+                    .frame(width: 28, height: 28)
+                    .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(settings.accent.opacity(0.16)))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(AppVersion.current)
+                        .font(.notchMono(12)).foregroundStyle(.white).monospacedDigit()
+                    Text(updateStatusText)
+                        .font(.caption2).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 8)
+                Group {
+                    switch update {
+                    case .checking, .working:
+                        ProgressView().scaleEffect(0.7).frame(width: 20, height: 20)
+                    case .release:
+                        Button(tr("set.updateDo")) { installUpdate() }
+                            .buttonStyle(NotchPrimaryButton(size: .small, color: Color(hex: "2FBF71")))
+                    case .commits:
+                        Button(tr("set.updateSee")) { openGitHub() }
+                            .buttonStyle(NotchGhostButton(size: .small, tint: settings.accent))
+                    default:
+                        Button(tr("set.updateCheck")) { checkForUpdate() }
+                            .buttonStyle(NotchGhostButton(size: .small, tint: settings.accent))
+                    }
+                }
+            }
+        }
+    }
+
+    /// Desinstalar: borra la app (y opcionalmente los datos).
+    private var uninstallCard: some View {
+        SettingsCard(label: tr("set.uninstall"), icon: "trash", accent: settings.accent) {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(Bundle.main.bundleURL.path)
+                        .font(.notchMono(10)).foregroundStyle(Color.white.opacity(0.55))
+                        .lineLimit(1).truncationMode(.middle)
+                    Text(tr("set.uninstallHint"))
+                        .font(.caption2).foregroundStyle(Color.white.opacity(0.4))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 8)
+                Button(tr("set.uninstallGo")) { confirmUninstall() }
+                    .buttonStyle(NotchGhostButton(size: .small, tint: Color(hex: "E0574B")))
+            }
+        }
+    }
+
+    private func checkForUpdate() {
+        update = .checking
+        NotchUpdater.check { outcome in
+            DispatchQueue.main.async {
+                switch outcome {
+                case .upToDate:
+                    self.update = .upToDate
+                case .release(let rel):
+                    if self.canAutoUpdate {
+                        self.pendingRelease = rel
+                        self.update = .release(rel.tag_name)
+                    } else {
+                        self.update = .noInstall
+                    }
+                case .commits(let date):
+                    self.update = .commits(Self.dateLabel(date))
+                case .failure:
+                    self.update = .failed("")
+                }
+            }
+        }
+    }
+
+    private func installUpdate() {
+        guard let rel = pendingRelease else { return }
+        update = .working
+        NotchUpdater.install(rel) { result in
+            DispatchQueue.main.async {
+                switch result {
+                case .success(let app):
+                    fputs("NOTCH-UPD instalada → \(app.path)\n", stderr)
+                    // El binario nuevo relanza la app cuando ésta salga.
+                    NotchUpdater.relaunch(installing: app)
+                    NSApp.terminate(nil)
+                case .failure(let f):
+                    fputs("NOTCH-UPD fallo \(f)\n", stderr)
+                    self.update = .failed("")
+                }
+            }
+        }
+    }
+
+    private func openGitHub() {
+        NSWorkspace.shared.open(NotchUpdater.repoURL)
+    }
+
+    /// Fecha corta y legible para el estado («1 dic, 13:42»).
+    private static func dateLabel(_ d: Date) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "es_ES")
+        f.dateFormat = "d MMM, HH:mm"
+        return f.string(from: d)
+    }
+
+    private func confirmUninstall() {
+        notchHidePanelForDialog()
+        let a = NSAlert()
+        a.messageText = tr("set.uninstallAsk", Bundle.main.bundleURL.path)
+        a.informativeText = tr("set.uninstallHint")
+        a.addButton(withTitle: tr("set.uninstallGo"))          //1 (por defecto)
+        a.addButton(withTitle: tr("set.uninstallWipe"))        //2
+        a.addButton(withTitle: tr("mac.cancel"))               //3
+        switch a.runModal() {
+        case .alertFirstButtonReturn: uninstall(wipeData: false)
+        case .alertSecondButtonReturn: uninstall(wipeData: true)
+        default: break
+        }
+    }
+
+    /// Borra el bundle de la app (se puede con la app abierta) y
+    /// opcionalmente los datos, luego sale.
+    private func uninstall(wipeData: Bool) {
+        let bundle = Bundle.main.bundleURL
+        do {
+            try FileManager.default.removeItem(at: bundle)
+            if wipeData {
+                let data = FileManager.default.homeDirectoryForCurrentUser
+                    .appendingPathComponent("Library/Application Support/NOTCH")
+                try? FileManager.default.removeItem(at: data)
+            }
+            // Sin el lanzamiento automático, el ítem de login quedaría
+            // apuntando a un archivo que ya no existe.
+            LaunchAtLogin.set(false)
+            fputs("NOTCH-UNINSTALL ok \(bundle.path) datos=\(wipeData)\n", stderr)
+        } catch {
+            fputs("NOTCH-UNINSTALL fallo: \(error.localizedDescription)\n", stderr)
+            let e = NSAlert()
+            e.messageText = tr("set.uninstallFail", error.localizedDescription)
+            e.addButton(withTitle: tr("mac.cancel"))
+            e.runModal()
+            return
+        }
+        NSApp.terminate(nil)
     }
 
     // MARK: - Idioma
@@ -833,9 +1500,49 @@ struct SettingsModalView: View {
         Rectangle().fill(Color.white.opacity(0.07)).frame(height: 1)
     }
 
+    /// Estado del permiso de Accesibilidad. Sin él NOTCH NO ve los
+    /// banners de WhatsApp/Telegram (MsgSniffer), y antes estaba
+    /// escondido en el subtítulo de un interruptor: nadie sabía por
+    /// qué no llegaba nada.
+    private var axRow: some View {
+        HStack(spacing: 10) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill((axTrusted ? Color.green : Color(hex: "F2B33D")).opacity(0.16))
+                    .frame(width: 28, height: 28)
+                Image(systemName: axTrusted ? "checkmark.shield.fill" : "exclamationmark.shield.fill")
+                    .font(.system(size: 12))
+                    .foregroundStyle(axTrusted ? Color.green : Color(hex: "F2B33D"))
+            }
+            VStack(alignment: .leading, spacing: 1) {
+                Text(tr(axTrusted ? "set.axOk" : "set.axNeed"))
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Color.white.opacity(0.9))
+                Text(tr(axTrusted ? "set.axOkSub" : "set.axNeedSub"))
+                    .font(.caption2).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer()
+            if !axTrusted {
+                Button(tr("set.axGrant")) { grantAX() }
+                    .buttonStyle(NotchGhostButton(size: .small, tint: Color(hex: "F2B33D")))
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    /// Pide el permiso y abre el panel exacto de Ajustes (si la app
+    /// ya estaba en la lista con el interruptor apagado, el diálogo
+    /// del sistema no aparece: el panel es lo que siempre funciona).
+    private func grantAX() {
+        _ = ReplyService.shared.requestTrust()
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
     /// Apartado de texto: rótulo mono + párrafo.
-    private func privSection(_ title: String, _ body: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+    private func privSection(_ title: String, _ body: String) -> some View {        VStack(alignment: .leading, spacing: 4) {
             Text(tr(title).capitalized)
                 .font(.notchMono(10))
                 .foregroundStyle(settings.accent.opacity(0.9))
@@ -977,7 +1684,17 @@ struct SettingsModalView: View {
 
     // MARK: - Acciones datos
 
-    static let palette = ["A550A7", "7C5CFF", "2F9E6E", "D9A514", "E0574B", "3E8BD8"]
+    /// Paleta de acentos:6 originales + 12 más, en 3 filas de 6.
+    /// Se conservan los 6 primeros en su sitio para no mover el color
+    /// que el usuario ya tenga seleccionado de fila.
+    static let palette = [
+        // Originales
+        "A550A7", "7C5CFF", "2F9E6E", "D9A514", "E0574B", "3E8BD8",
+        // Cálidos + fríos
+        "E85D8C", "E07B39", "9B5DE5", "4A6CF7", "35B0C7", "6BBF59",
+        // Teal, rosa, lila, verde, celeste y un neutro cálido
+        "1FA7A0", "F06292", "BB6BD9", "27AE60", "56CCF2", "A2845E",
+    ]
     private var opacityPresets: [Double] { [0.65, 0.82, 0.95] }
 
     private func opacityLabel(_ v: Double) -> String {
@@ -996,13 +1713,16 @@ struct SettingsModalView: View {
         return "\(nt) tasks · \(ne) events"
     }
 
+    /// «9 / máx 9»: el tope real lo da la geometría del notch
+    /// (NavLayout), no el total de pestañas — así se ve por qué una
+    /// pestaña no aparece en la navbar.
     private var tabsProgressLabel: String {
-        "\(settings.visibleOrder.count) / \(settings.tabOrder.count)"
+        "\(settings.visibleOrder.count) / \(tr("set.tabsMax", currentNavCapacity().left + currentNavCapacity().right))"
     }
 
     private var tabsFraction: CGFloat {
-        let total = max(1, settings.tabOrder.count)
-        return CGFloat(settings.visibleOrder.count) / CGFloat(total)
+        let maxVisible = max(1, currentNavCapacity().left + currentNavCapacity().right)
+        return min(1, CGFloat(settings.visibleOrder.count) / CGFloat(maxVisible))
     }
 
     private func refreshStorageSize() {
@@ -1029,9 +1749,35 @@ struct SettingsModalView: View {
             refreshStorageSize()
         }
     }
+
+    /// Termina el proceso de NOTCH (mismo aviso que «Terminar» en la
+    /// pestaña Mac, pero saliendo de la app entera).
+    private func confirmQuit() {
+        let a = NSAlert()
+        a.messageText = tr("set.quitTitle")
+        a.informativeText = tr("set.quitBody")
+        a.addButton(withTitle: tr("mac.termOk"))
+        a.addButton(withTitle: tr("mac.cancel"))
+        if a.runModal() == .alertFirstButtonReturn {
+            NSApp.terminate(nil)
+        }
+    }
 }
 
 // MARK: - Piezas del rediseño
+
+/// Fila de navegación del sidebar. Sin estilo propio, Tab no dejaba
+/// ver POR DÓNDE ibas: ahora el foco de teclado dibuja su anillo
+/// (requisito de accesibilidad) y la pulsación atenúa la fila.
+private struct NavRowStyle: ButtonStyle {
+    var selected: Bool
+    var accent: Color
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .opacity(configuration.isPressed ? 0.85 : 1)
+    }
+}
 
 /// Tarjeta de sección con rótulo mono y borde sutil (mismo material
 /// que las tarjetas del panel: degradado, filo en degradado, sombra).
@@ -1284,7 +2030,7 @@ private struct SettingsCardBackground: View {
 
 /// Novedades versionadas (se muestra en Ajustes → Novedades).
 private enum NotchNews {
-    static let version = "v0.7.0"
+    static let version = "v1.1.0"
 
     struct Release: Identifiable {
         let version: String
@@ -1294,8 +2040,20 @@ private enum NotchNews {
     }
 
     static let releases: [Release] = [
+        Release(version: "v1.1.0", date: "1 dic 2026", bullets: [
+            "news.v110a", "news.v110b", "news.v110c", "news.v110d",
+            "news.v110e", "news.v110f", "news.v110g", "news.v110h"]),
+        Release(version: "v1.0.0", date: "1 dic 2026", bullets: [
+            "news.v100a", "news.v100b", "news.v100c", "news.v100d",
+            "news.v100e", "news.v100f", "news.v100g"]),
+        Release(version: "v0.9.0", date: "1 dic 2026", bullets: [
+            "news.v090a", "news.v090b", "news.v090c", "news.v090d"]),
+        Release(version: "v0.8.0", date: "1 dic 2026", bullets: [
+            "news.v080a", "news.v080b", "news.v080c", "news.v080d"]),
         Release(version: "v0.7.0", date: "22 nov 2026", bullets: [
-            "news.v070a", "news.v070b", "news.v070c", "news.v070d"]),
+            "news.v070a", "news.v070b", "news.v070c", "news.v070d",
+            "news.v070e", "news.v070f", "news.v070g", "news.v070h",
+            "news.v070i", "news.v070j", "news.v070k"]),
         Release(version: "v0.6.0", date: "22 nov 2026", bullets: [
             "news.v060a", "news.v060b", "news.v060c", "news.v060d"]),
         Release(version: "v0.5.0", date: "21 nov 2026", bullets: [

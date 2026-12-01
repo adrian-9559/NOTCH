@@ -197,8 +197,13 @@ struct TimerRing: View {
 struct TimerView: View {
     @ObservedObject var store: FocusTimerStore
     @ObservedObject private var settings = NotchSettings.shared
+    /// Modo examen: silencia avisos mientras dura.
+    @ObservedObject private var exam = ExamMode.shared
+    /// Lista de suprimidos desplegada.
+    @State private var showSuppressed = false
     /// Verde Lumio del timer (el keep awake usa el color del usuario).
     private let timerGreen = Color(hex: "2F9E6E")
+    private let examRed = Color(hex: "E0574B")
     var body: some View {
         VStack(spacing: 8) {
             // Timer | Cronómetro, como Lumio.
@@ -278,6 +283,57 @@ struct TimerView: View {
                 if !store.stopwatch {
                     Toggle(tr("focus.eyeRest"), isOn: $store.eyeRest)
                         .font(.caption2).toggleStyle(NotchToggleStyle(color: timerGreen, mini: true))
+                }
+            }
+            // Modo examen: silencia píldoras de agentes, mensajes,
+            // recordatorios y Telegram. La música NO se silencia (la
+            // pone el propio usuario). Los avisos se cuentan: nada se
+            // pierde en secreto.
+            HStack(spacing: 6) {
+                Toggle(tr("focus.exam"), isOn: Binding(
+                    get: { exam.active },
+                    set: { _ in exam.toggle() }
+                ))
+                .font(.caption2)
+                .toggleStyle(NotchToggleStyle(color: exam.active ? examRed : timerGreen, mini: true))
+                Spacer()
+                if exam.active {
+                    Text(tr("focus.examCount", exam.suppressed.count))
+                        .font(.notchMono(10))
+                        .foregroundStyle(examRed)
+                        .monospacedDigit()
+                }
+            }
+            if !exam.suppressed.isEmpty {
+                Button {
+                    withAnimation(.snappy(duration: 0.2)) { showSuppressed.toggle() }
+                } label: {
+                    Label(
+                        exam.active
+                            ? tr("focus.examSee", exam.suppressed.count)
+                            : tr("focus.examMissed", exam.suppressed.count),
+                        systemImage: showSuppressed ? "chevron.down" : "chevron.right"
+                    )
+                    .font(.caption2)
+                    .foregroundStyle(Color.white.opacity(0.55))
+                }
+                .buttonStyle(.plain)
+                if showSuppressed {
+                    VStack(alignment: .leading, spacing: 3) {
+                        ForEach(Array(exam.suppressed.suffix(8).enumerated()), id: \.offset) { _, s in
+                            Text(s)
+                                .font(.caption2)
+                                .foregroundStyle(Color.white.opacity(0.5))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(6)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Color.white.opacity(0.04))
+                    )
                 }
             }
             if !store.finishedMessage.isEmpty {
@@ -608,13 +664,7 @@ enum BatteryInfo {
     }
 
     private static func runPmset() -> String? {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
-        p.arguments = ["-g", "batt"]
-        let pipe = Pipe(); p.standardOutput = pipe
-        guard (try? p.run()) != nil else { return nil }
-        p.waitUntilExit()
-        return String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)
+        runCapture("/usr/bin/pmset", ["-g", "batt"])
     }
 }
 #endif

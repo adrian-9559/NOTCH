@@ -13,6 +13,12 @@ public final class SessionStore: ObservableObject {
     /// Snapshot crudo de procesos (auditoría de agentes sin mapear).
     public var onSnapshot: ((SystemSnapshot) -> Void)?
 
+    /// Claves (agente#pid) de las sesiones que SÍ pueden avisar: las
+    /// que lanzó el usuario (shell/NOTCH). Las de segundo plano no.
+    private var notifyAllowed: Set<String> = []
+    /// ¿Se ha logueado ya la primera pasada?
+    private var notifyLogged = false
+
     private let engine: MonitorEngine
     /// Evita solapar pasadas (el poll tarda y llega cada2 s).
     private var refreshing = false
@@ -33,22 +39,34 @@ public final class SessionStore: ObservableObject {
             let snap = ProcessMonitor.snapshot()
             let fresh = self.engine.poll(snapshot: snap)
             self.onSnapshot?(snap)
+            // ¿Quién de estos lo lanzó a ÉL? (los avisos solo salen
+            // de los que el usuario puso a correr en una terminal).
+            // Por AGENTE y no por pid: el detector reporta un pid
+            // arbitrario entre instancias (TUI vs. daemon de fondo).
+            let ok = Set(fresh.filter { ProcessMonitor.userLaunched(agent: $0.agent, in: snap) }
+                .map { Self.key($0) })
             DispatchQueue.main.async {
                 self.refreshing = false
-                self.apply(fresh)
+                self.apply(fresh, notifyOK: ok)
             }
         }
     }
 
-    private func apply(_ fresh: [AgentSession]) {
+    private func apply(_ fresh: [AgentSession], notifyOK: Set<String>) {
+        // Log de transición + primera pasada (así se ve siempre qué
+        // agentes pueden avisar, aunque la primera sea vacía).
+        if !notifyLogged || notifyOK != notifyAllowed {
+            notifyLogged = true
+            fputs("NOTCH-EPISODE aviso-ok=\(notifyOK.sorted().joined(separator: ","))\n", stderr)
+        }
+        notifyAllowed = notifyOK
         // Clave agente+pid: puede haber varias instancias del mismo
         // agente (varias TUIs) y la clave por agente solo chocaría.
-        func key(_ s: AgentSession) -> String { "\(s.agent.rawValue)#\(s.pid ?? -1)" }
         var old: [String: AgentStatus] = [:]
-        for s in sessions { old[key(s)] = s.status }
+        for s in sessions { old[Self.key(s)] = s.status }
         var changed = fresh.count != sessions.count
         if !changed {
-            for s in fresh where old[key(s)] != s.status { changed = true; break }
+            for s in fresh where old[Self.key(s)] != s.status { changed = true; break }
         }
         if changed {
             sessions = fresh
@@ -57,6 +75,16 @@ public final class SessionStore: ObservableObject {
             sessions = fresh
         }
         lastUpdate = Date()
+    }
+
+    private static func key(_ s: AgentSession) -> String { "\(s.agent.rawValue)#\(s.pid ?? -1)" }
+
+    /// ¿Se le puede avisar? Solo a procesos lanzados por el usuario
+    /// (terminal, tmux o la propia NOTCH): los que arranca otra app o
+    /// corren en segundo plano no generan notificaciones. Sin pid
+    /// (detectado solo por logs) tampoco: no hay cadena que trazar.
+    public func shouldNotify(_ s: AgentSession) -> Bool {
+        notifyAllowed.contains(Self.key(s))
     }
 
     public var active: [AgentSession] {

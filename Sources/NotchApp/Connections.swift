@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+import Combine
 import CoreLocation
 import EventKit
 import NotchCore
@@ -24,6 +25,9 @@ struct CalEvent: Identifiable {
     var isAllDay: Bool
     /// URL del evento (Zoom/Meet/Teams) si la trae.
     var url: URL? = nil
+    /// Nombre del calendario al que pertenece: es la señal más fiable
+    /// para saber si es una entrega (ver `DeliveryFilter`).
+    var calendar: String = ""
 }
 
 final class CalService: ObservableObject {
@@ -36,6 +40,14 @@ final class CalService: ObservableObject {
     private var cache: (at: Date, days: [Date])?
     private let ttl: TimeInterval = 120
 
+    private init() {
+        // Estado desde el primer instante: sin esto `auth` quedaba en
+        // `.unknown` hasta que se abría la pestaña Agenda, y enseñaba
+        // el botón de «Activar» (que el usuario volvía a pulsar)
+        // aunque el permiso ya estuviera concedido.
+        refreshStatusLight()
+    }
+
     private func ensureStore() -> EKEventStore? {
         // Sin bundle empaquetado EventKit no puede autorizar: degradar.
         guard Bundle.main.bundleURL.pathExtension == "app" else { return nil }
@@ -43,6 +55,28 @@ final class CalService: ObservableObject {
         let s = EKEventStore()
         store = s
         return s
+    }
+
+    /// Estado del permiso SIN crear el `EKEventStore`: la consulta es
+    /// estática (`EKEventStore.authorizationStatus`) y no hace E/S,
+    /// así que es barata enough para el arranque. Solo avisa por
+    /// stderr cuando el estado CAMBIA, para no llenar el log.
+    func refreshStatusLight() {
+        let s: AuthState
+        guard Bundle.main.bundleURL.pathExtension == "app" else {
+            s = auth == .unknown ? .denied : auth
+            if s != auth { auth = s; fputs("NOTCH-CAL auth=\(s)\n", stderr) }
+            return
+        }
+        if #available(macOS 14, *) {
+            s = EKEventStore.authorizationStatus(for: .event) == .fullAccess ? .granted : .denied
+        } else {
+            s = EKEventStore.authorizationStatus(for: .event) == .authorized ? .granted : .denied
+        }
+        if s != auth {
+            auth = s
+            fputs("NOTCH-CAL auth=\(s)\n", stderr)
+        }
     }
 
     /// Pide acceso (solo empaquetada; en desarrollo queda denegado).
@@ -64,16 +98,14 @@ final class CalService: ObservableObject {
         }
     }
 
+    /// Como `refreshStatusLight`, pero creando antes el store (para
+    /// poder consultar los eventos enseguida).
     func refreshStatus() {
         guard ensureStore() != nil else {
             if auth == .unknown { auth = .denied }
             return
         }
-        if #available(macOS 14, *) {
-            auth = EKEventStore.authorizationStatus(for: .event) == .fullAccess ? .granted : .denied
-        } else {
-            auth = EKEventStore.authorizationStatus(for: .event) == .authorized ? .granted : .denied
-        }
+        refreshStatusLight()
     }
 
     /// Días con algún evento en [from, to] (con caché de 2 min).
@@ -110,7 +142,120 @@ final class CalService: ObservableObject {
         let pred = s.predicateForEvents(withStart: start, end: end, calendars: nil)
         return s.events(matching: pred)
             .sorted { $0.startDate < $1.startDate }
-            .map { CalEvent(id: $0.eventIdentifier ?? UUID().uuidString, title: $0.title ?? "", start: $0.startDate, end: $0.endDate, isAllDay: $0.isAllDay, url: $0.url) }
+            .map { CalEvent(id: $0.eventIdentifier ?? UUID().uuidString, title: $0.title ?? "", start: $0.startDate, end: $0.endDate, isAllDay: $0.isAllDay, url: $0.url, calendar: $0.calendar?.title ?? "") }
+    }
+
+    /// Entregas y exámenes de los próximos `days` días, ordenados por
+    /// fecha. Se filtra por el nombre del calendario (señal fuerte) y
+    /// por el título del evento (señal débil) — `DeliveryFilter`.
+    ///
+    /// Como `agendaEvents`, solo necesita el permiso de Calendario:
+    /// no depende del interruptor «Eventos en el calendario» de Tareas.
+    func upcomingDeliveries(days: Int = 21) -> [CalEvent] {
+        guard auth == .granted, let s = ensureStore() else { return [] }
+        let cal = Calendar.current
+        let start = cal.startOfDay(for: Date())
+        guard let end = cal.date(byAdding: .day, value: days, to: start) else { return [] }
+        let pred = s.predicateForEvents(withStart: start, end: end, calendars: nil)
+        let now = Date()
+        return s.events(matching: pred)
+            // Solo las que aún no han pasado.
+            .filter { $0.endDate > now }
+            .filter {
+                DeliveryFilter.isDeliveryCalendar($0.calendar?.title ?? "")
+                    || DeliveryFilter.isDelivery(title: $0.title ?? "")
+            }
+            .sorted { $0.startDate < $1.startDate }
+            .map { CalEvent(id: $0.eventIdentifier ?? UUID().uuidString, title: $0.title ?? "", start: $0.startDate, end: $0.endDate, isAllDay: $0.isAllDay, url: $0.url, calendar: $0.calendar?.title ?? "") }
+    }
+}
+
+/// Próxima entrega/examen, para la insignia de la navbar y el
+/// recordatorio de 24 h. El calendario no cambia cada segundo: se
+/// refresca cada 5 min y al cambiar el permiso.
+final class DeliveryStore: ObservableObject {
+    static let shared = DeliveryStore()
+
+    /// Próxima entrega (nil si no hay permiso o no hay ninguna).
+    @Published private(set) var next: CalEvent?
+    /// Todas las entregas de los próximos 21 días (pestaña Agenda).
+    @Published private(set) var upcoming: [CalEvent] = []
+    /// Días/horas restantes hasta `next`.
+    @Published private(set) var daysLeft = 0
+    @Published private(set) var hoursLeft = 0
+
+    private var timer: Timer?
+    private var authWatch: AnyCancellable?
+
+    // Internal (no `private`): NotchContext construye la instancia,
+    // igual que el resto de stores.
+    init() {
+        // Si el usuario acaba de dar permiso, se refresca al instante.
+        authWatch = CalService.shared.$auth
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.refresh() }
+        // EventKit NO en el primer frame: el arranque ya ha demostrado
+        // ser sensible a E/S (Shelf). Dos segundos de margen y luego
+        // el timer de 5 min se encarga.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+            CalService.shared.refreshStatus()
+            self?.refresh()
+        }
+        timer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in
+            self?.refresh()
+        }
+    }
+
+    /// Consulta en background: una barrida de 21 días no debería
+    /// retrasar el hilo principal.
+    func refresh() {
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let list = CalService.shared.upcomingDeliveries(days: 21)
+            DispatchQueue.main.async { self?.apply(list) }
+        }
+    }
+
+    private func apply(_ list: [CalEvent]) {
+        upcoming = list
+        let now = Date()
+        guard let e = list.first else {
+            next = nil
+            return
+        }
+        next = e
+        let secs = max(0, e.start.timeIntervalSince(now))
+        daysLeft = Int(secs / 86_400)
+        hoursLeft = Int(secs / 3_600)
+    }
+
+    /// Cuenta atrás compacta de la insignia: el hueco es de 40 pt, así
+    /// que solo va el número — el sustantivo lo aporta el icono y el
+    /// detalle completo va en el `.help`.
+    var badgeCountdown: String {
+        guard next != nil else { return "" }
+        if daysLeft >= 1 { return tr("deliver.days", daysLeft) }
+        if hoursLeft >= 1 { return tr("deliver.hours", hoursLeft) }
+        return tr("deliver.today")
+    }
+
+    /// Icono según el tipo: 📦 entrega, ✏️ examen.
+    var badgeIcon: String {
+        guard let n = next else { return "shippingbox" }
+        return DeliveryFilter.kind(title: n.title) == .exam ? "pencil.tip" : "shippingbox"
+    }
+
+    /// Texto largo para el bocadillo (`.help`).
+    var detail: String {
+        guard let n = next else { return "" }
+        return "\(n.title) — \(n.start.formatted(date: .abbreviated, time: .shortened))"
+    }
+
+    /// Aviso de 24 h: se dispara una sola vez por evento (el llamador
+    /// se encarga de deduplicar).
+    func startsWithin24h(_ hours: Double = 24) -> CalEvent? {
+        guard let n = next else { return nil }
+        let secs = n.start.timeIntervalSinceNow
+        return (secs > 0 && secs <= hours * 3_600) ? n : nil
     }
 }
 
@@ -495,15 +640,23 @@ struct WeatherGlyph: View {
 
     private var hasCloud: Bool { ![0, 1].contains(code) }
 
-    /// La nube se oscurece con la intensidad de la precipitación.
+    /// La nube cambia de TONALIDAD según la familia del tiempo: así
+    /// dos días seguidos no se ven igual (antes todo era gris y solo
+    /// se distinguía el sol amarillo).
     private var cloud: Color {
         switch code {
-        case 3: return Color(hex: "9AA7B8")
-        case 45, 48: return Color(hex: "8B97A8")
-        case 51, 53, 55, 56, 57, 80, 81, 82: return Color(hex: "B9C2CE")
-        case 61, 63, 66, 67: return Color(hex: "8593A6")
-        case 65, 71, 73, 75, 77, 85, 86: return Color(hex: "6E7C90")
-        case 95, 96, 99: return Color(hex: "59637A")
+        // Nublado / parcial: gris pizarra frío.
+        case 3: return Color(hex: "A9B6C8")
+        // Niebla: gris cálido, distinto del nublado.
+        case 45, 48: return Color(hex: "A8A29B")
+        // Llovizna y lluvia ligera: azul.
+        case 51, 53, 55, 56, 57, 80, 81, 82: return Color(hex: "8FB8DC")
+        // Lluvia: azul más marcado.
+        case 61, 63, 66, 67: return Color(hex: "5E93CC")
+        // Nieve: azul hielo.
+        case 65, 71, 73, 75, 77, 85, 86: return Color(hex: "B8CFE0")
+        // Tormenta: índigo, el más oscuro de todos.
+        case 95, 96, 99: return Color(hex: "6C63B5")
         default: return Color(hex: "D7DEE8")
         }
     }
@@ -706,26 +859,43 @@ struct WeatherView: View {
                         }
                     }
                 }
-                // Métricas en tres fichas.
+                // Métricas en cuatro fichas, CADA ICONO con su color
+                // (antes los cuatro iban con el tinte del panel y
+                // quedaban todos iguales).
                 HStack(spacing: 6) {
                     metricTile(icon: "wind", label: tr("wthr.wind"),
-                               value: store.wind.map { "\(Int($0.rounded()))" } ?? "—", unit: "km/h")
+                               value: store.wind.map { "\(Int($0.rounded()))" } ?? "—", unit: "km/h",
+                               color: Color(hex: "3E8BD8"))
                     metricTile(icon: "drop.fill", label: tr("wthr.humidity"),
-                               value: store.humidity.map { "\(Int($0.rounded()))" } ?? "—", unit: "%")
+                               value: store.humidity.map { "\(Int($0.rounded()))" } ?? "—", unit: "%",
+                               color: Color(hex: "35B0C7"))
+                    // Máx en cálido y mín en frío: se distinguen de un
+                    // vistazo y no hace falta leer la etiqueta. La
+                    // unidad va aparte («24» + «°C») para que se vea
+                    // en qué medida está.
                     metricTile(icon: "arrow.up", label: tr("wthr.max"),
-                               value: store.days.first.map { fmtTemp($0.tmax, degree: false) } ?? "—", unit: "°")
+                               value: store.days.first.map { tempNumber($0.tmax) }.map(String.init) ?? "—",
+                               unit: tempUnitSymbol,
+                               color: Color(hex: "E07B39"))
+                    metricTile(icon: "arrow.down", label: tr("wthr.min"),
+                               value: store.days.first.map { tempNumber($0.tmin) }.map(String.init) ?? "—",
+                               unit: tempUnitSymbol,
+                               color: Color(hex: "4C8FD8"))
                 }
             }
         }
     }
 
-    private func metricTile(icon: String, label: String, value: String, unit: String) -> some View {
-        HStack(spacing: 7) {
+    private func metricTile(icon: String, label: String, value: String, unit: String,
+                            color: Color? = nil) -> some View {
+        // Cada métrica lleva su color; sin él cae al tinte del panel.
+        let c = color ?? tint
+        return HStack(spacing: 7) {
             Image(systemName: icon)
                 .font(.system(size: 11))
-                .foregroundStyle(tint)
+                .foregroundStyle(c)
                 .frame(width: 24, height: 24)
-                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(tint.opacity(0.14)))
+                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(c.opacity(0.14)))
             VStack(alignment: .leading, spacing: 0) {
                 Text(value)
                     .font(.notchMono(13))
@@ -823,7 +993,7 @@ struct WeatherView: View {
                         .font(.notchMono(11))
                         .foregroundStyle(Color.white.opacity(0.45))
                         .monospacedDigit()
-                        .frame(width: 30, alignment: .trailing)
+                        .frame(width: 40, alignment: .trailing)
                     // Barra de rango min→max dentro del rango de la semana.
                     GeometryReader { geo in
                         let fracLow = CGFloat((d.tmin - gmin) / span)
@@ -844,7 +1014,7 @@ struct WeatherView: View {
                         .font(.notchMono(11))
                         .foregroundStyle(.white)
                         .monospacedDigit()
-                        .frame(width: 30, alignment: .trailing)
+                        .frame(width: 40, alignment: .trailing)
                 }
                 .padding(.vertical, 4)
             }

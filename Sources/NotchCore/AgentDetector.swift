@@ -191,10 +191,13 @@ public enum EpisodeJudge {
 
 public struct LiveProcess: Sendable {
     public var pid: Int32
+    /// Proceso padre (0 = desconocido): permite trazar QUIÉN lanzó
+    /// un agente (shell del usuario vs. app de fondo).
+    public var ppid: Int32
     public var command: String
     public var cpu: Double
-    public init(pid: Int32, command: String, cpu: Double) {
-        self.pid = pid; self.command = command; self.cpu = cpu
+    public init(pid: Int32, command: String, cpu: Double, ppid: Int32 = 0) {
+        self.pid = pid; self.ppid = ppid; self.command = command; self.cpu = cpu
     }
 }
 

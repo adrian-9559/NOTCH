@@ -43,10 +43,13 @@ final class DetectorTests: XCTestCase {
 
     func testParsePsWithCommaDecimalLocale() {
         // macOS en es_ES imprime "5,5" en %CPU: el parser debe aceptarlo.
-        let snap = ProcessMonitor.parsePsOutput("22552  5,5 opencode serve --service\n27869  0,5 codex app-server\n")
+        // Formato nuevo: PID PPID %CPU COMMAND.
+        let snap = ProcessMonitor.parsePsOutput("22552 1 5,5 opencode serve --service\n27869 22  0,5 codex app-server\n")
         XCTAssertEqual(snap.processes.count, 2)
         XCTAssertEqual(snap.processes[0].cpu, 5.5, accuracy: 0.001)
         XCTAssertTrue(snap.processes[0].command.contains("opencode"))
+        XCTAssertEqual(snap.processes[0].ppid, 1)
+        XCTAssertEqual(snap.processes[1].ppid, 22)
     }
 
     // MARK: - Casos límite de detección (auditoría de noviembre)

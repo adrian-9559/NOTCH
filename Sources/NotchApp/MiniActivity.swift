@@ -1,4 +1,6 @@
 #if os(macOS)
+import AppKit
+import Combine
 import NotchCore
 import SwiftUI
 
@@ -96,6 +98,35 @@ func agentColor(for displayName: String, default accent: Color) -> Color {
     return Color(hex: id.notchColorHex)
 }
 
+/// App de escritorio que aloja cada PID (caminando el árbol de padres
+/// hasta encontrar un proceso con bundle). Una sola pasada de `ps`.
+enum HostApps {
+    /// [pid del agente] → nombre de la app (Terminal, Visual Studio Code…).
+    static func resolve(pids: [Int32]) -> [Int32: String] {
+        guard !pids.isEmpty,
+              let out = MacPanelReader.run("/bin/ps", ["-Ao", "pid=,ppid="]) else { return [:] }
+        var parent: [Int32: Int32] = [:]
+        for line in out.split(separator: "\n") {
+            let parts = line.split(separator: " ", omittingEmptySubsequences: true)
+            guard parts.count >= 2, let pid = Int32(parts[0]), let ppid = Int32(parts[1]) else { continue }
+            parent[pid] = ppid
+        }
+        var result: [Int32: String] = [:]
+        for pid in pids {
+            var cur = pid
+            for _ in 0..<12 {
+                guard let next = parent[cur] else { break }
+                cur = next
+                if let app = NSRunningApplication(processIdentifier: cur), app.bundleIdentifier != nil {
+                    result[pid] = app.localizedName ?? "App"
+                    break
+                }
+            }
+        }
+        return result
+    }
+}
+
 func formatActive(_ s: TimeInterval) -> String {
     let m = Int(s) / 60, h = m / 60
     if h > 0 { return "\(h)h \(m % 60)m" }
@@ -108,6 +139,10 @@ struct ActivityView: View {
     @ObservedObject var store = HistoryStore.shared
     @ObservedObject private var settings = NotchSettings.shared
     @State private var range = 1 // 0 día · 1 semana · 2 mes
+    /// Filas de la tarjeta de IAs: agente → apps que lo alojan.
+    @State private var hostRows: [(agent: String, apps: String)] = []
+    /// Refresco de apps anfitrionas (5 s; solo con la pestaña visible).
+    private let hostTimer = Timer.publish(every: 5, on: .main, in: .common).autoconnect()
 
     /// Rango real: hoy, la semana natural (según locale) y el mes
     /// natural — no una ventana rodante de7/30 días.
@@ -165,10 +200,82 @@ struct ActivityView: View {
             } else {
                 rankingCard(rows: rows)
             }
-            heatmapCard
+            // Ritmo diario + IAs en uso (con su app): lado a lado.
+            HStack(alignment: .top, spacing: 10) {
+                heatmapCard
+                iasCard
+                    .frame(width: 250)
+            }
         }
         .padding(8)
-        .onAppear { store.load() }
+        .onAppear {
+            store.load()
+            refreshHosts()
+        }
+        .onReceive(hostTimer) { _ in refreshHosts() }
+    }
+
+    // MARK: - IAs en uso + aplicación que las aloja
+
+    /// Refresca qué app (Terminal, VS Code…) aloja a cada agente vivo.
+    /// `ps` en background: una pasada cada 5 s mientras la pestaña está.
+    private func refreshHosts() {
+        guard let live = NotchContext.shared.store else { hostRows = []; return }
+        let sessions = live.sessions.filter { $0.pid != nil }
+        guard !sessions.isEmpty else { hostRows = []; return }
+        let pids = sessions.compactMap(\.pid)
+        DispatchQueue.global(qos: .utility).async {
+            let map = HostApps.resolve(pids: pids)
+            var byAgent: [String: Set<String>] = [:]
+            for s in sessions {
+                guard let p = s.pid else { continue }
+                byAgent[s.agent.displayName, default: []].insert(map[p] ?? "—")
+            }
+            let rows = byAgent
+                .map { (agent: $0.key, apps: $0.value.sorted().joined(separator: ", ")) }
+                .sorted { $0.agent < $1.agent }
+            DispatchQueue.main.async { hostRows = rows }
+        }
+    }
+
+    /// Tarjeta al lado del ritmo diario: cada IA y sus aplicaciones.
+    private var iasCard: some View {
+        NotchCard {
+            VStack(alignment: .leading, spacing: 8) {
+                NotchTag(icon: "sparkles", text: tr("act.ias"), color: settings.accent)
+                if hostRows.isEmpty {
+                    Text(tr("act.iasEmpty"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.vertical, 6)
+                } else {
+                    ForEach(hostRows, id: \.agent) { row in
+                        HStack(spacing: 8) {
+                            Circle()
+                                .fill(agentColor(for: row.agent, default: settings.accent))
+                                .frame(width: 8, height: 8)
+                            Text(row.agent)
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.9))
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            Text(row.apps)
+                                .font(.notchMono(9))
+                                .foregroundStyle(Color.white.opacity(0.5))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                        .padding(.vertical, 4)
+                        .padding(.horizontal, 6)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(Color.white.opacity(0.03))
+                        )
+                    }
+                }
+            }
+        }
     }
 
     // MARK: - Cabecera: total + racha

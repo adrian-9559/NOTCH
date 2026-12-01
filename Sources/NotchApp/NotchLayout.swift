@@ -29,4 +29,13 @@ func currentScreenNotches() -> [ScreenNotch] {
     let thickness = NSStatusBar.system.thickness
     return NSScreen.screens.map { ScreenNotch(screen: $0, layout: $0.notchLayout(menuThickness: thickness)) }
 }
+
+/// Capacidad actual de la navbar (izquierda/derecha del notch).
+/// Lo usa Ajustes para mostrar el tope real de pestañas visibles.
+func currentNavCapacity() -> (left: Int, right: Int) {
+    let notches = currentScreenNotches()
+    let main = notches.first(where: { $0.screen == NSScreen.main }) ?? notches.first
+    let width = (main?.layout.hasNotch == true) ? main?.layout.notchRect.width : nil
+    return NavLayout.capacity(notchWidth: width)
+}
 #endif

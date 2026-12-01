@@ -10,7 +10,7 @@ final class NotchSettings: ObservableObject {
     static let defaultAccent = "A550A7"
     /// IDs de pestaña que la navbar puede mostrar (orden por defecto).
     /// Son IDs estables: el título visible sale de `NotchTab` (idioma).
-    static let tabTitles = ["shelf", "focus", "agenda", "launcher", "mac", "tiempo", "activity", "agents", "music", "notes", "tasks"]
+    static let tabTitles = ["shelf", "focus", "agenda", "launcher", "terminal", "mac", "tiempo", "activity", "agents", "music", "notes", "tasks"]
 
     /// Color de acento en hex (#RRGGBB).
     @Published var accentHex: String {
@@ -64,8 +64,13 @@ final class NotchSettings: ObservableObject {
     @Published var musicSource: String {
         didSet { save() }
     }
-    /// Atajo global del portapapeles (doble ⌘ derecho).
+    /// Atajo global del portapapeles (configurable en Atajos).
     @Published var clipHotkeyEnabled: Bool {
+        didSet { save() }
+    }
+    /// Tecla del portapapeles: "" = doble ⌘ derecho (legado); si no,
+    /// la tecla elegida en Ajustes → Atajos (doble toque).
+    @Published var clipHotkeyKey: String {
         didSet { save() }
     }
     /// Pegar directo al elegir clip (requiere Accesibilidad).
@@ -103,6 +108,20 @@ final class NotchSettings: ObservableObject {
     @Published var msgToastEnabled: Bool {
         didSet { save() }
     }
+    /// Modo examen: silencia avisos, mensajes y recordatorios mientras
+    /// dura (ver `ExamMode`). Se guarda para sobrevivir a un reinicio.
+    @Published var focusSilence: Bool {
+        didSet { save() }
+    }
+    /// Retardo de apertura al pasar el ratón (s): se suman a los
+    /// 0,24 s de histéresis base (ver NotchHoverController).
+    @Published var hoverDelay: Double {
+        didSet { save() }
+    }
+    /// Altura máxima del contenido del panel (pt). Por encima, scroll.
+    @Published var panelMaxHeight: Double {
+        didSet { save() }
+    }
 
     private init() {
         let d = UserDefaults.standard
@@ -135,6 +154,7 @@ final class NotchSettings: ObservableObject {
         let ms = d.string(forKey: "notchMusicSource") ?? "auto"
         musicSource = ["auto", "Music", "Spotify"].contains(ms) ? ms : "auto"
         clipHotkeyEnabled = d.object(forKey: "notchClipHotkey") as? Bool ?? true
+        clipHotkeyKey = d.string(forKey: "notchClipHotkeyKey") ?? ""
         clipAutoPaste = d.object(forKey: "notchClipAutoPaste") as? Bool ?? false
         remindersEnabled = d.object(forKey: "notchRemindersEnabled") as? Bool ?? true
         useSystemCalendar = d.object(forKey: "notchUseSystemCalendar") as? Bool ?? false
@@ -145,6 +165,9 @@ final class NotchSettings: ObservableObject {
         tempUnit = ["C", "F"].contains(tu) ? tu : "C"
         liquidGlass = d.object(forKey: "notchLiquidGlass") as? Bool ?? false
         msgToastEnabled = d.object(forKey: "notchMsgToast") as? Bool ?? true
+        focusSilence = d.object(forKey: "notchFocusSilence") as? Bool ?? false
+        hoverDelay = d.object(forKey: "notchHoverDelay") as? Double ?? 0
+        panelMaxHeight = d.object(forKey: "notchPanelMax") as? Double ?? 360
         // Diagnóstico: qué leyó al arrancar (dominio UserDefaults = NotchApp).
         fputs("NOTCH-SETTINGS accent=\(accentHex) opacity=\(panelOpacity) hidden=\(hiddenTabs) order=\(tabOrder) lang=\(langCode) liquid=\(liquidGlass) msg=\(msgToastEnabled)\n", stderr)
     }
@@ -190,6 +213,7 @@ final class NotchSettings: ObservableObject {
         d.set(historyDays, forKey: "notchHistoryDays")
         d.set(musicSource, forKey: "notchMusicSource")
         d.set(clipHotkeyEnabled, forKey: "notchClipHotkey")
+        d.set(clipHotkeyKey, forKey: "notchClipHotkeyKey")
         d.set(clipAutoPaste, forKey: "notchClipAutoPaste")
         d.set(remindersEnabled, forKey: "notchRemindersEnabled")
         d.set(useSystemCalendar, forKey: "notchUseSystemCalendar")
@@ -198,14 +222,29 @@ final class NotchSettings: ObservableObject {
         d.set(tempUnit, forKey: "notchTempUnit")
         d.set(liquidGlass, forKey: "notchLiquidGlass")
         d.set(msgToastEnabled, forKey: "notchMsgToast")
+        d.set(focusSilence, forKey: "notchFocusSilence")
+        d.set(hoverDelay, forKey: "notchHoverDelay")
+        d.set(panelMaxHeight, forKey: "notchPanelMax")
     }
 }
 
-/// Convierte una temperatura en Celsius a la unidad elegida (ºC/ºF) y
-/// la formatea como «23°». Todas las pantallas de clima pasan por
-/// aquí, así el selector de Ajustes cambia todo de una vez.
-func fmtTemp(_ celsius: Double, degree: Bool = true) -> String {
+/// Temperatura convertida a la unidad elegida, SIN símbolo. Para las
+/// fichas que llevan la unidad aparte («24» + «°C»).
+func tempNumber(_ celsius: Double) -> Int {
     let v = NotchSettings.shared.tempUnit == "F" ? celsius * 9 / 5 + 32 : celsius
-    return "\(Int(v.rounded()))\(degree ? "°" : "")"
+    return Int(v.rounded())
+}
+
+/// Unidad actual con símbolo: «°C» o «°F».
+var tempUnitSymbol: String {
+    NotchSettings.shared.tempUnit == "F" ? "°F" : "°C"
+}
+
+/// Convierte una temperatura en Celsius a la unidad elegida y la
+/// formatea con SU MEDIDA («23°C» / «23°F»). Todas las pantallas de
+/// clima pasan por aquí, así el selector de Ajustes cambia todo de
+/// una vez y nunca queda un número sin decir en qué está.
+func fmtTemp(_ celsius: Double) -> String {
+    "\(tempNumber(celsius))\(tempUnitSymbol)"
 }
 #endif

@@ -11,6 +11,9 @@ struct ShelfItem: Identifiable {
     var url: URL
     var addedAt = Date()
     var autoScreenshot = false
+    /// Texto extraído por OCR (nil = sin procesar todavía). En
+    /// memoria: la estantería vive24 h, no hace falta persistirlo.
+    var ocrText: String? = nil
     var displayName: String { url.lastPathComponent }
 }
 
@@ -29,9 +32,28 @@ final class ShelfStore: ObservableObject {
 
     func add(urls: [URL]) {
         for u in urls where !items.contains(where: { $0.url == u }) {
-            items.append(ShelfItem(url: u))
+            let item = ShelfItem(url: u)
+            items.append(item)
+            ocr(item)
         }
         lastAction = urls.count == 1 ? tr("shelf.added", urls[0].lastPathComponent) : tr("shelf.addedN", urls.count)
+    }
+
+    /// Extrae el texto de la imagen en background y lo guarda en la
+    /// fila. Las capturas automáticas pasan por `add`, así que las
+    /// de clase se procesan solas al aparecer.
+    private func ocr(_ item: ShelfItem) {
+        let id = item.id
+        let path = item.url.path
+        let langs = ShelfOCR.languages(for: NotchSettings.shared.langCode)
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let text = ShelfOCR.recognize(url: URL(fileURLWithPath: path), languages: langs)
+            DispatchQueue.main.async {
+                guard let self,
+                      let i = self.items.firstIndex(where: { $0.id == id }) else { return }
+                self.items[i].ocrText = text
+            }
+        }
     }
 
     func remove(_ item: ShelfItem) {
@@ -66,33 +88,41 @@ final class ShelfStore: ObservableObject {
         let fm = FileManager.default
         let desktop = fm.urls(for: .desktopDirectory, in: .userDomainMask).first
         var dirs = [desktop].compactMap { $0 }
-        // Respeta el destino configurado de screencapture.
-        let task = Process()
-        task.executableURL = URL(fileURLWithPath: "/usr/bin/defaults")
-        task.arguments = ["read", "com.apple.screencapture", "location"]
-        let pipe = Pipe(); task.standardOutput = pipe
-        task.standardError = FileHandle.nullDevice
-        if (try? task.run()) != nil {
-            task.waitUntilExit()
-            let loc = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
-                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            if !loc.isEmpty {
-                let expanded = (loc as NSString).expandingTildeInPath
-                dirs.append(URL(fileURLWithPath: expanded))
-            }
+        // Respeta el destino configurado de screencapture. Se lee la
+        // salida antes de esperar (runCapture): aquí se esperaba
+        // primero, que es el patrón que puede colgar el arranque.
+        // `defaults read` sale con ≠0 si la clave no existe → nil.
+        if let loc = runCapture("/usr/bin/defaults",
+                                ["read", "com.apple.screencapture", "location"],
+                                trim: true),
+           !loc.isEmpty {
+            let expanded = (loc as NSString).expandingTildeInPath
+            dirs.append(URL(fileURLWithPath: expanded))
         }
         return dirs
     }
 
     private func startScreenshotWatcher() {
-        seedKnownScreenshots()
-        watcher = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
-            self?.collectNewScreenshots()
+        // Sembrar en background: listar el Escritorio en el hilo
+        // principal bloqueaba `applicationDidFinishLaunching` (con el
+        // permiso de carpetas en disputa, `open()` se quedaba colgado
+        // y la app arrancaba sin ventanas). El timer arranca cuando
+        // la semilla ya está puesta, para no duplicar capturas.
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self else { return }
+            let known = Set(self.currentScreenshots().map(\.path))
+            DispatchQueue.main.async { [weak self] in
+                self?.seedFinished(known)
+            }
         }
     }
 
-    private func seedKnownScreenshots() {
-        knownScreenshots = Set(currentScreenshots().map(\.path))
+    /// En el hilo principal: guarda la semilla y arranca el watcher.
+    private func seedFinished(_ known: Set<String>) {
+        knownScreenshots = known
+        watcher = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
+            self?.collectNewScreenshots()
+        }
     }
 
     private func currentScreenshots() -> [URL] {
@@ -303,6 +333,25 @@ struct ShelfView: View {
     @ObservedObject var shelf: ShelfStore
     @ObservedObject private var settings = NotchSettings.shared
     @State private var isTargeted = false
+    /// Búsqueda por nombre o por el texto extraído con OCR.
+    @State private var query = ""
+
+    /// Filtra por nombre de archivo o por el texto de la captura:
+    /// «teorema» encuentra la imagen donde aparece, aunque el nombre
+    /// sea un «Captura de pantalla…».
+    private var filtered: [ShelfItem] {
+        let items = shelf.items
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return items }
+        let needle = q.folding(options: [.diacriticInsensitive, .caseInsensitive],
+                               locale: .current)
+        return items.filter { item in
+            let hay = (item.displayName + "\n" + (item.ocrText ?? ""))
+                .folding(options: [.diacriticInsensitive, .caseInsensitive],
+                         locale: .current)
+            return hay.contains(needle)
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -354,7 +403,48 @@ struct ShelfView: View {
             if !shelf.lastAction.isEmpty {
                 Text(shelf.lastAction).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
             }
-            ForEach(shelf.items) { item in
+            // Búsqueda: nombre o texto (OCR) de las capturas.
+            if !shelf.items.isEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 10))
+                        .foregroundStyle(Color.white.opacity(0.4))
+                    TextField("", text: $query,
+                              prompt: Text(tr("shelf.search"))
+                                .foregroundStyle(Color.white.opacity(0.35)))
+                        .textFieldStyle(.plain)
+                        .font(.notchMono(11))
+                        .foregroundStyle(.white)
+                    if !query.isEmpty {
+                        Button {
+                            query = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 11))
+                                .foregroundStyle(Color.white.opacity(0.4))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.white.opacity(0.06))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(Color.white.opacity(0.10), lineWidth: 1)
+                )
+            }
+            if filtered.isEmpty && !query.isEmpty {
+                Text(tr("shelf.noMatch"))
+                    .font(.caption)
+                    .foregroundStyle(Color.white.opacity(0.4))
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.vertical, 6)
+            }
+            ForEach(filtered) { item in
                 ShelfRow(item: item, store: store, shelf: shelf)
             }
         }
@@ -398,6 +488,8 @@ private struct ShelfRow: View {
     var item: ShelfItem
     @ObservedObject var store: SessionStore
     @ObservedObject var shelf: ShelfStore
+    /// Texto (OCR) extraído desplegado.
+    @State private var showText = false
 
     var live: [AgentSession] {
         store.sessions.filter { $0.status == .working || $0.status == .waiting }
@@ -451,6 +543,11 @@ private struct ShelfRow: View {
                         shelf.lastAction = tr("shelf.pathCopied")
                     }
                     Button(tr("shelf.delete")) { shelf.remove(item) }
+                    if item.ocrText != nil {
+                        Button(showText ? tr("shelf.hideText") : tr("shelf.text")) {
+                            withAnimation(.snappy(duration: 0.2)) { showText.toggle() }
+                        }
+                    }
                     if !live.isEmpty {
                         Menu(tr("shelf.toAgent")) {
                             // Una entrada por agente aunque haya varias
@@ -468,6 +565,32 @@ private struct ShelfRow: View {
                 .controlSize(.mini)
                 .buttonStyle(.link)
                 .font(.caption)
+                // Texto extraído: se puede leer aquí y copiarlo sin
+                // abrir la imagen (para pegarlo en los apuntes).
+                if showText, let text = item.ocrText {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(text)
+                            .font(.caption2)
+                            .foregroundStyle(Color.white.opacity(0.65))
+                            .lineLimit(8)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button(tr("shelf.copyText")) {
+                            let pb = NSPasteboard.general
+                            pb.clearContents()
+                            pb.setString(text, forType: .string)
+                            shelf.lastAction = tr("shelf.textCopied")
+                        }
+                        .controlSize(.mini)
+                        .buttonStyle(.link)
+                        .font(.caption)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(6)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Color.white.opacity(0.04))
+                    )
+                }
             }
         }
         .padding(6)

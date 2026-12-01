@@ -8,6 +8,19 @@ import SwiftUI
 // MARK: - Stats estilo Lumio: anillos simples, "what loads the mac",
 // agent servers con Open/Stop y huella propia. Sin permisos.
 
+// MARK: - Diálogos del sistema
+
+/// El panel del notch vive en nivel `screenSaver` y taparía los
+/// avisos del sistema (papelera, borrado definitivo, terminar
+/// proceso): antes de mostrar uno, el panel se retira.
+extension Notification.Name {
+    static let notchHidePanel = Notification.Name("notchHidePanel")
+}
+
+func notchHidePanelForDialog() {
+    NotificationCenter.default.post(name: .notchHidePanel, object: nil)
+}
+
 // MARK: - Datos
 
 struct ProcTop {
@@ -50,6 +63,20 @@ struct MacPanelSnapshot {
     var chip = ""
     var eCores = 0, pCores = 0
     var batt = BatteryDetails()
+    /// Disco: usado/total del volumen raíz (GB decimales).
+    var diskUsedGB = 0.0
+    var diskTotalGB = 0.0
+    /// Unidades externas conectadas (USB, SSD, tarjetas…).
+    var externalDrives: [ExternalDrive] = []
+}
+
+/// Una unidad de almacenamiento externa conectada en este momento.
+struct ExternalDrive: Identifiable {
+    /// Ruta de montaje: única aunque dos unidades tengan el mismo nombre.
+    let id: String
+    let name: String
+    let totalGB: Double
+    let usedGB: Double
 }
 
 enum MacPanelReader {
@@ -109,6 +136,94 @@ enum MacPanelReader {
         if getloadavg(&l, 3) == 3 { s.load1 = l[0]; s.load5 = l[1]; s.load15 = l[2] }
         s.battery = BatteryInfo.level()
         s.onAC = BatteryInfo.onAC()
+        // Disco (statfs del volumen raíz): barato, sin proceso nuevo.
+        if let attrs = try? FileManager.default.attributesOfFileSystem(forPath: "/"),
+           let total = attrs[.systemSize] as? Int64,
+           let free = attrs[.systemFreeSize] as? Int64,
+           total > 0 {
+            s.diskTotalGB = Double(total) / 1_000_000_000
+            s.diskUsedGB = Double(total - free) / 1_000_000_000
+        }
+        s.externalDrives = readExternalDrives()
+    }
+
+    /// Unidades externas conectadas (USB, SSD externo, tarjeta…).
+    ///
+    /// No se consulta en cada refresco (se hace cada 2 s en main): se
+    /// memoriza 10 s, muchísimo más rápido de lo que tarda un enchufe.
+    private static var drivesAt = Date.distantPast
+    private static var drivesCache: [ExternalDrive] = []
+    /// Rutas que `diskutil` confirmó como hardware de verdad (no
+    /// imágenes de disco). Se recalcula SOLO cuando cambia el conjunto
+    /// de volúmenes montados, no en cada refresco.
+    private static var knownHardware = Set<String>()
+    private static var knownVolumesSig = ""
+
+    static func readExternalDrives() -> [ExternalDrive] {
+        guard Date().timeIntervalSince(drivesAt) > 10 else { return drivesCache }
+        drivesAt = Date()
+        let keys: Set<URLResourceKey> = [
+            .volumeNameKey, .volumeTotalCapacityKey, .volumeAvailableCapacityKey,
+            .volumeIsInternalKey, .volumeIsRemovableKey
+        ]
+        guard let urls = FileManager.default.mountedVolumeURLs(
+            includingResourceValuesForKeys: Array(keys), options: [.skipHiddenVolumes]
+        ) else { return drivesCache }
+
+        // Candidatos: SOLO bajo /Volumes, que es donde se montan tanto
+        // los discos físicos como los .dmg (el resto de volúmenes
+        // montados son del sistema y ya se descartan por ser internos).
+        // `volumeIsExternal` no existe en Foundation: lo que hay es
+        // `volumeIsInternal` (true solo en el disco de fábrica).
+        var candidates: [(url: URL, values: URLResourceValues)] = []
+        for u in urls where u.path.hasPrefix("/Volumes/") {
+            guard let rv = try? u.resourceValues(forKeys: keys) else { continue }
+            guard rv.volumeIsInternal != true else { continue }
+            guard rv.volumeIsRemovable == true || rv.volumeIsInternal == false else { continue }
+            candidates.append((u, rv))
+        }
+
+        // ¿Cuáles son hardware y cuáles un .dmg montado? Solo se le
+        // pregunta a diskutil cuando el conjunto CAMBIA. Ojo: el plist
+        // NO trae la clave `Virtual` — lo que distingue una imagen de
+        // disco es `BusProtocol = "Disk Image"` (el hardware real
+        // reporta "USB", "Thunderbolt", "Secure Digital"…). Si
+        // diskutil falla se da por bueno el volumen: mejor mostrar de
+        // más que no mostrar nada.
+        let sig = candidates.map(\.url.path).sorted().joined(separator: "|")
+        if sig != knownVolumesSig {
+            knownVolumesSig = sig
+            var real = Set<String>()
+            for c in candidates {
+                let isImage: Bool = {
+                    guard let out = runCapture("/usr/sbin/diskutil", ["info", "-plist", c.url.path]),
+                          let data = out.data(using: .utf8),
+                          let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any]
+                    else { return false }
+                    let proto = (plist["BusProtocol"] as? String) ?? ""
+                    return proto.localizedCaseInsensitiveContains("image")
+                }()
+                if !isImage { real.insert(c.url.path) }
+            }
+            knownHardware = real
+        }
+
+        // Capacidades: barato, se refresca siempre.
+        var out: [ExternalDrive] = []
+        for c in candidates where knownHardware.contains(c.url.path) {
+            guard let total = c.values.volumeTotalCapacity, total > 0 else { continue }
+            let free = c.values.volumeAvailableCapacity ?? 0
+            out.append(ExternalDrive(
+                id: c.url.path,
+                name: c.values.volumeName ?? c.url.lastPathComponent,
+                totalGB: Double(total) / 1_000_000_000,
+                usedGB: Double(max(0, total - free)) / 1_000_000_000
+            ))
+        }
+        // Orden estable para que la lista no salte al refrescar.
+        out.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        drivesCache = out
+        return out
     }
 
     /// Caro (ps, lsof, swap, huella): cada 6 s en background.
@@ -279,19 +394,9 @@ enum MacPanelReader {
         return String(n.prefix(28))
     }
 
+    /// Lanza un binario y devuelve su salida (ver `runCapture`).
     static func run(_ path: String, _ args: [String]) -> String? {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: path)
-        p.arguments = args
-        let pipe = Pipe(); p.standardOutput = pipe
-        p.standardError = FileHandle.nullDevice
-        guard (try? p.run()) != nil else { return nil }
-        // Leer ANTES de esperar: si la salida supera el buffer del pipe
-        // (64 KB), esperar primero cuelga al hijo escribiendo (deadlock).
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
-        guard p.terminationStatus == 0 else { return nil }
-        return String(data: data, encoding: .utf8)
+        runCapture(path, args)
     }
 
     static func sysctlString(_ key: String) -> String? {
@@ -371,6 +476,10 @@ struct StatsView: View {
     private let heavy = Timer.publish(every: 6, on: .main, in: .common).autoconnect()
 
     private var cpuFrac: Double { min(1, (snap.cpuUser + snap.cpuSys) / 100) }
+    /// Uso del disco raíz (0..1): lo lleva el semáforo de LIMPIEZA.
+    private var diskFrac: Double {
+        snap.diskTotalGB > 0 ? min(1, snap.diskUsedGB / snap.diskTotalGB) : 0
+    }
     private var memFrac: Double {
         snap.memTotalGB > 0 ? min(1, snap.memUsedGB / snap.memTotalGB) : 0
     }
@@ -383,16 +492,13 @@ struct StatsView: View {
                 DayChart(hours: history.last24h())
             }
             // Qué carga el Mac y los servidores: uno al lado del otro,
-            // a la MISMA altura (la de la columna más baja). Las
-            // cabeceras se ven siempre; «ver más» añade INFORMACIÓN
+            // a la MISMA altura (la de la columna más baja) — pero solo
+            // mientras las DOS estén desplegadas; con una plegada, la
+            // otra va a su altura natural para que se vea entera.
+            // Las cabeceras se ven siempre; «ver más» añade INFORMACIÓN
             // (más filas) y suelta el tope de altura.
             let loadsNat = naturalHeights["loads"] ?? 0
             let serversNat = naturalHeights["servers"] ?? 0
-            let pairCap: CGFloat? = {
-                guard !expandPair, loadsNat > 0, serversNat > 0 else { return nil }
-                let lo = min(loadsNat, serversNat)
-                return max(loadsNat, serversNat) > lo + 4 ? lo : nil
-            }()
             HStack(alignment: .top, spacing: 10) {
                 // Qué carga el Mac (plegable): tabla ordenable con buscador.
                 foldCard(title: tr("mac.loads"), sub: "\(Int(totalCpu.rounded()))% total",
@@ -453,7 +559,9 @@ struct StatsView: View {
                     }
                 }
                 .background(heightReporter("loads"))
-                .frame(height: pairCap)
+                // Alineado arriba: con tope, el corte es SOLO por abajo
+                // (si no, .frame centraba y la cabecera quedaba fuera).
+                .frame(height: pairCap, alignment: .top)
                 .clipped()
                 .overlay(alignment: .bottom) {
                     pairMore(loadsNat, cap: pairCap, force: !expandPair && !foldLoads)
@@ -485,7 +593,7 @@ struct StatsView: View {
                     }
                 }
                 .background(heightReporter("servers"))
-                .frame(height: pairCap)
+                .frame(height: pairCap, alignment: .top)
                 .clipped()
                 .overlay(alignment: .bottom) {
                     pairMore(serversNat, cap: pairCap, force: !expandPair && !foldServers)
@@ -493,7 +601,8 @@ struct StatsView: View {
             }
 
             // Limpieza de datos temporales de agentes (solo parados).
-            JunkSectionView(store: sessions, junk: junk, folded: $foldJunk)
+            JunkSectionView(store: sessions, junk: junk, folded: $foldJunk,
+                            diskFrac: diskFrac)
             Text(tr("mac.self", Int(snap.selfCpu.rounded()), Int(snap.selfMB.rounded())))
                 .font(.notchMono(9)).foregroundStyle(Color.white.opacity(0.35))
                 .frame(maxWidth: .infinity, alignment: .trailing)
@@ -516,8 +625,22 @@ struct StatsView: View {
         .onChange(of: foldServers) { _ in naturalHeights = [:] }
         .onPreferenceChange(ColHeightKey.self) { add in
             naturalHeights.merge(add) { old, new in max(old, new) }
+            // Solo en transición: es la prueba de que con una de las
+            // dos plegadas NO se aplica tope (cap=nil) y la otra se
+            // despliega entera.
+            let line = "loads=\(Int(naturalHeights["loads"] ?? -1)) "
+                + "servers=\(Int(naturalHeights["servers"] ?? -1)) "
+                + "cap=\(pairCap.map { String(Int($0)) } ?? "nil") "
+                + "fold=(\(foldLoads),\(foldServers)) expand=\(expandPair)"
+            if line != lastMedicLog {
+                lastMedicLog = line
+                fputs("NOTCH-MEDIC \(line)\n", stderr)
+            }
         }
     }
+
+    /// Último estado de la pareja logueado (para no repetirlo).
+    @State private var lastMedicLog = ""
 
     /// Mide la altura natural de una columna (se queda con el máximo
     /// para que el tope no entre en bucle con la medida recortada).
@@ -525,6 +648,19 @@ struct StatsView: View {
         GeometryReader { geo in
             Color.clear.preference(key: ColHeightKey.self, value: [id: geo.size.height])
         }
+    }
+
+    /// Tope de altura de la pareja loads/servers: solo con las DOS
+    /// desplegadas. Con una plegada, recortar la otra a la altura de
+    /// la plegada dejaba su contenido invisible («lo despliego y no
+    /// se ve»), así que ahí cada columna va a su altura natural.
+    private var pairCap: CGFloat? {
+        let loadsNat = naturalHeights["loads"] ?? 0
+        let serversNat = naturalHeights["servers"] ?? 0
+        guard !expandPair, !foldLoads, !foldServers,
+              loadsNat > 0, serversNat > 0 else { return nil }
+        let lo = min(loadsNat, serversNat)
+        return max(loadsNat, serversNat) > lo + 4 ? lo : nil
     }
 
     /// Botón flotante "Ver más" para la columna que desborda.
@@ -656,8 +792,18 @@ struct StatsView: View {
                 .frame(maxWidth: .infinity)
                 .padding(10)
                 .background(laneBg)
-                // Carril batería: NO se iguala (queda a su altura).
-                batteryCard.frame(maxWidth: .infinity, alignment: .leading)
+                // Carril batería + almacenamiento: el conjunto se
+                // iguala en alto a las otras dos columnas. CPU/MEMORY
+                // son `frame(180)` + `padding(10)` = 200 pt, así que
+                // el grupo también se fija en 200 y las dos tarjetas
+                // lo reparten por igual (96 + 8 + 96). Sin esto su
+                // contenido se desbordaba por debajo de los carriles.
+                VStack(spacing: 8) {
+                    batteryCard
+                    storageCard
+                }
+                .frame(height: 200, alignment: .top)
+                .frame(maxWidth: .infinity)
             }
         }
         .padding(12)
@@ -709,8 +855,11 @@ struct StatsView: View {
     }
 
     /// Tarjeta de batería: logo con carga y estado + rejilla de salud.
+    /// Su altura es la mitad del grupo (96 pt = (200 − 8) / 2), la
+    /// misma que la de almacenamiento: las dos mitades de la columna
+    /// derecha tienen que medir lo mismo.
     private var batteryCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
                 ZStack(alignment: .leading) {
                     RoundedRectangle(cornerRadius: 6).stroke(Color.white.opacity(0.5), lineWidth: 2)
@@ -738,14 +887,21 @@ struct StatsView: View {
             }
             // Dos columnas: la batería deja de ser el bloque más alto
             // de la tarjeta (menos saturación, mismo dato).
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 4), GridItem(.flexible(), spacing: 4)], spacing: 4) {
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 4), GridItem(.flexible(), spacing: 4)], spacing: 2) {
                 battCell(tr("mac.health"), battHealthText, battHealthColor)
                 battCell(tr("mac.cycles"), snap.batt.cycles > 0 ? "\(snap.batt.cycles)" : "—", .white.opacity(0.85))
                 battCell(tr("mac.power"), snap.batt.watts == 0 ? "—" : String(format: "%+.0f W", snap.batt.watts), .white.opacity(0.85))
                 battCell(snap.onAC ? tr("mac.toFull") : tr("mac.left"), battTimeText, .white.opacity(0.85))
             }
         }
-        .padding(10)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 6)
+        // Rellena su mitad del grupo: así las dos tarjetas de la
+        // columna derecha miden exactamente lo mismo (96 pt) y su
+        // fondo llega al fondo del grupo, a la altura de CPU/MEMORY.
+        // El .frame va ANTES del .background para que el fondo se
+        // estire; si no, el marco crece y el fondo se queda corto.
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .fill(Color.white.opacity(0.05))
@@ -760,6 +916,120 @@ struct StatsView: View {
         if snap.memFreeFrac > 0.25 { return tr("mac.normal") }
         if snap.memFreeFrac > 0.12 { return tr("mac.tight") }
         return tr("mac.critical")
+    }
+
+    /// Tarjeta de almacenamiento (debajo de la batería): barra de uso
+    /// del disco raíz + «usados de total». Mide lo mismo que la de
+    /// batería (96 pt): las dos mitades de la columna derecha son
+    /// idénticas en alto.
+    private var storageCard: some View {
+        let total = snap.diskTotalGB
+        let used = snap.diskUsedGB
+        let frac = total > 0 ? min(1, used / total) : 0
+        let drives = snap.externalDrives
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Image(systemName: "internaldrive")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Color.white.opacity(0.7))
+                    .frame(width: 22, height: 22)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(Color.white.opacity(0.07))
+                    )
+                Text(tr("mac.storage"))
+                    .font(.notchMono(10))
+                    .foregroundStyle(Color.white.opacity(0.45))
+                    .kerning(1.2)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                Spacer()
+                Text("\(Int((frac * 100).rounded()))%")
+                    .font(.notchMono(13))
+                    .foregroundStyle(severityColor(fraction: frac))
+                    .monospacedDigit()
+            }
+            // Barra de uso, misma métrica que CPU/memoria.
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.white.opacity(0.12))
+                    Capsule()
+                        .fill(severityColor(fraction: frac))
+                        .frame(width: max(4, geo.size.width * frac))
+                }
+            }
+            .frame(height: 5)
+            Text(String(format: tr("mac.storageFmt"),
+                        "\(fmtGB(used)) GB", "\(fmtGB(total)) GB"))
+                .font(.notchMono(10))
+                .foregroundStyle(Color.white.opacity(0.5))
+                .monospacedDigit()
+                .lineLimit(1)
+            // Unidades externas conectadas: ocupan el hueco que sobra
+            // debajo del disco raíz. Como máximo DOS filas, que es lo
+            // que cabe en los 96 pt de la tarjeta; si hay más, la
+            // segunda pasa a ser el contador para no desbordar.
+            if !drives.isEmpty {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(drives.prefix(drives.count > 2 ? 1 : 2)) { d in
+                        driveRow(d)
+                    }
+                    if drives.count > 2 {
+                        Text(tr("mac.drivesMore", drives.count - 1))
+                            .font(.notchMono(9))
+                            .foregroundStyle(Color.white.opacity(0.35))
+                            .lineLimit(1)
+                    }
+                }
+                .padding(.top, 3)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        // Llena el resto de la columna. Sin esto, si el contenido
+        // mide menos que los 200 pt del grupo, la tarjeta terminaba
+        // POR ENCIMA del fondo de los carriles CPU/MEMORY y las tres
+        // columnas no quedaban a la misma altura. Al ir antes del
+        // .background, el fondo se estira hasta el fondo del grupo.
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color.white.opacity(0.05))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Color.white.opacity(0.08), lineWidth: 1)
+        )
+    }
+
+    /// Fila de una unidad externa: icono + nombre + usados/total.
+    /// Una sola línea y con escalado: el hueco es de ~30 pt y no
+    /// puede desbordar por debajo del borde de la tarjeta.
+    private func driveRow(_ d: ExternalDrive) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: "externaldrive")
+                .font(.system(size: 8, weight: .medium))
+                .foregroundStyle(Color(hex: "3E8BD8"))
+            Text(d.name)
+                .font(.notchMono(9))
+                .foregroundStyle(Color.white.opacity(0.6))
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+            Spacer(minLength: 2)
+            Text("\(fmtGB(d.usedGB))/\(fmtGB(d.totalGB)) GB")
+                .font(.notchMono(9))
+                .foregroundStyle(Color.white.opacity(0.45))
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// GB con un decimal solo hace falta (p.ej. 412.3 GB).
+    private func fmtGB(_ v: Double) -> String {
+        if v >= 100 { return "\(Int(v.rounded()))" }
+        return String(format: "%.1f", v)
     }
 
     private var memoryBar: some View {
@@ -808,6 +1078,7 @@ struct StatsView: View {
 
     /// Terminar con confirmación (solo PIDs de usuario, nunca sistema).
     private func confirmStop(_ t: ProcTop) {
+        notchHidePanelForDialog()
         let a = NSAlert()
         a.messageText = tr("mac.termTitle", t.name)
         a.informativeText = tr("mac.termBody", Int32(t.pid), Int(t.memMB.rounded()))
@@ -843,19 +1114,24 @@ struct StatsView: View {
     }
 
     private func battCell(_ label: String, _ value: String, _ color: Color) -> some View {
-        // Etiqueta sobre valor: en media columna no se parte la palabra.
-        VStack(alignment: .leading, spacing: 1) {
+        // Etiqueta y valor en la MISMA línea: la celda vive en la
+        // mitad de la columna (96 pt de alto) y con dos líneas no
+        // entraba. Se mantiene lineLimit(1) en los dos, así que la
+        // palabra nunca se parte: si no cabe, se escala.
+        HStack(spacing: 4) {
             Text(label)
                 .font(.notchMono(9))
                 .foregroundStyle(Color.white.opacity(0.45))
                 .lineLimit(1)
-                .minimumScaleFactor(0.75)
+                .minimumScaleFactor(0.7)
+            Spacer(minLength: 2)
             Text(value)
                 .font(.notchMono(11)).foregroundStyle(color).monospacedDigit()
                 .lineLimit(1)
+                .minimumScaleFactor(0.7)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 8).padding(.vertical, 5)
+        .padding(.horizontal, 8).padding(.vertical, 3)
         .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.white.opacity(0.05)))
     }
 
@@ -1046,6 +1322,10 @@ struct JunkRow: Identifiable {
     var paths: [String]
     var bytes: Int64 = 0
     var level: JunkLevel = .safe
+    /// true si `du` no pudo medir alguna ruta: el sistema la tiene
+    /// protegida (Downloads, Papelera, Group Containers) y hay que
+    /// darle **Acceso total a disco** para que aparezca su tamaño.
+    var needsFDA: Bool = false
     var kind: Kind = .trash
 }
 
@@ -1112,6 +1392,18 @@ final class JunkStore: ObservableObject {
                             "\(h)/Library/Application Support/Claude/GPUCache",
                             "\(h)/Library/Application Support/Claude/DawnWebGPUCache",
                             "\(h)/Library/Application Support/Claude/DawnGraphiteCache"], .safe, .trash),
+                // Disco raíz de la VM (5,5 G): se vuelve a aprovisionar.
+                ("vm rootfs", ["\(h)/Library/Application Support/Claude/vm_bundles/claudevm.bundle/rootfs.img"], .redownload, .huge),
+            ]),
+            (agent: "Android", rows: [
+                // Datos del emulador (apps, cuentas): se pierden → destructivo.
+                ("userdata", ["\(h)/.android/avd/Pixel_9_API36.avd/userdata-qemu.img.qcow2"], .destructive, .huge),
+                // Snapshot de arranque en RAM: el emulador lo regenera.
+                ("snapshot", ["\(h)/.android/avd/Pixel_9_API36.avd/snapshots/default_boot/ram.bin"], .redownload, .huge),
+            ]),
+            (agent: "Docker", rows: [
+                // Disco de la VM: imágenes, contenedores y volúmenes.
+                ("disco", ["\(h)/Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw"], .destructive, .huge),
             ]),
             (agent: "Cursor", rows: [
                 ("cachés", ["\(h)/Library/Application Support/Cursor/Cache",
@@ -1248,7 +1540,15 @@ final class JunkStore: ObservableObject {
     /// Mide con `du` en background (rápido, sin permisos). Con TTL:
     /// entrar en la pestaña Mac no relanza `du` cada vez.
     func scan(force: Bool = false) {
-        guard !scanning, force || Date().timeIntervalSince(lastScan) > 60 else { return }
+        guard !scanning else {
+            // Medición en vuelo: la petición de refresco NO se tira a
+            // la basura, se hace al terminar. Antes un borrado con el
+            // escaneo corriendo se quedaba sin refrescar («no veo
+            // ningún cambio»).
+            if force { pendingRescan = true }
+            return
+        }
+        guard force || Date().timeIntervalSince(lastScan) > 60 else { return }
         scanning = true
         lastScan = Date()
         DispatchQueue.global(qos: .utility).async { [weak self] in
@@ -1269,26 +1569,88 @@ final class JunkStore: ObservableObject {
                 }
             }
             out += Self.worktreeRows()
+            // Reglas del plan «NOTCH Cleaner» (JSON empaquetado en
+            // NotchCore): lo que los destinos de arriba no cubran,
+            // sin duplicar rutas ya medidas.
+            out += Self.cleanerRows(covered: Set(out.flatMap(\.paths)), fm: fm)
             out.sort { $0.bytes > $1.bytes }
             DispatchQueue.main.async {
                 self.rows = out
                 self.scanning = false
+                // Log de lo NO seguro (re-descarga/destructivo): es lo
+                // que puede costar caro si se pulsa sin mirar.
+                let risky = out.filter { $0.level != .safe }
+                    .map { "\($0.agent)/\($0.label)=\(Self.formatBytes($0.bytes))" }
+                fputs("NOTCH-LIMPIEZA filas=\(out.count) riesgo[\(risky.joined(separator: ", "))]\n", stderr)
+                // Refresco que quedó pedido mientras medíamos.
+                if self.pendingRescan {
+                    self.pendingRescan = false
+                    self.scan(force: true)
+                }
             }
         }
     }
 
     private var lastScan = Date.distantPast
+    /// Refresco pedido mientras otra medición corría (ver `scan`).
+    private var pendingRescan = false
 
     static func duKB(_ paths: [String]) -> Int64 {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/du")
-        p.arguments = ["-sk"] + paths
-        let pipe = Pipe(); p.standardOutput = pipe
-        p.standardError = FileHandle.nullDevice
-        guard (try? p.run()) != nil else { return 0 }
-        p.waitUntilExit()
-        let out = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        let out = runCaptureAny("/usr/bin/du", ["-sk"] + paths) ?? ""
         return out.split(separator: "\n").compactMap { Int($0.split(separator: "\t").first ?? "") }.reduce(Int64(0)) { $0 + Int64($1) }
+    }
+
+    /// Igual que `duKB`, pero contando las líneas de salida: si sale
+    /// menos que rutas, el sistema no nos deja leer alguna (Downloads,
+    /// Papelera, Group Containers) → **Full Disk Access**, no error
+    /// del limpiador. Es lo que marca la fila con el distintivo FDA.
+    static func duKBChecked(_ paths: [String]) -> (kb: Int64, complete: Bool) {
+        guard !paths.isEmpty else { return (0, true) }
+        let out = runCaptureAny("/usr/bin/du", ["-sk"] + paths) ?? ""
+        let lines = out.split(separator: "\n")
+        let kb = lines.compactMap { Int64($0.split(separator: "\t").first ?? "") }
+            .reduce(Int64(0)) { $0 + $1 }
+        return (kb, lines.count >= paths.count)
+    }
+
+    /// Filas que salen de `CleanerRules` (el JSON empaquetado). El
+    /// motor decide las rutas: aquí solo se mide y se pinta.
+    private static func cleanerRows(covered: Set<String>, fm: FileManager) -> [JunkRow] {
+        let home = fm.homeDirectoryForCurrentUser.path
+        var out: [JunkRow] = []
+        for rule in CleanerRules.actionable(CleanerRules.load()) {
+            let live = CleanerRules.paths(of: rule, home: home)
+                .filter { fm.fileExists(atPath: $0) && !covered.contains($0) }
+            guard !live.isEmpty else { continue }
+            let (kb, complete) = duKBChecked(live)
+            guard kb > 0 else { continue }
+            out.append(JunkRow(
+                id: "cleaner/\(rule.id)",
+                agent: focusName(rule.focus),
+                label: rule.title ?? rule.id,
+                paths: live,
+                bytes: kb * 1024,
+                level: rule.level == .safe ? .safe : .destructive,
+                needsFDA: !complete,
+                kind: rule.level == .safe ? .trash : .huge))
+        }
+        return out
+    }
+
+    /// Nombre de familia para la UI (los nombres propios no se
+    /// traducen; el resto sigue el criterio de `targets()`).
+    private static func focusName(_ focus: String) -> String {
+        switch focus {
+        case "caches": return "Cachés"
+        case "xcode": return "Xcode"
+        case "toolchains": return "Toolchains"
+        case "opencode": return "OpenCode"
+        case "android": return "Android"
+        case "docker": return "Docker"
+        case "claude": return "Claude"
+        case "node": return "Node"
+        default: return focus.capitalized
+        }
     }
 
     /// A la papelera del Finder (recuperable). Devuelve movidos y fallos.
@@ -1301,12 +1663,17 @@ final class JunkStore: ObservableObject {
                 moved += 1
             } catch {
                 failed += 1
+                // Sin esto el fallo era mudo: la fila no se movía y no
+                // había ninguna pista de por qué.
+                fputs("NOTCH-LIMPIEZA papelera-fallo \(path): \(error.localizedDescription)\n", stderr)
             }
         }
         return (moved, failed)
     }
 
     func trashRow(_ row: JunkRow) {
+        // Dry-run: consta en el log QUÉ se mueve, antes de tocar nada.
+        fputs("NOTCH-CLEAN dry-run papelera \(row.agent)/\(row.label): \(row.paths.joined(separator: " | "))\n", stderr)
         let r = Self.trash(paths: row.paths)
         lastCleaned = r.failed == 0
             ? "\(row.agent)/\(row.label) \(tr("mac.toTrash"))"
@@ -1341,10 +1708,14 @@ final class JunkStore: ObservableObject {
 
     /// Borra DEFINITIVAMENTE (sin papelera): para ficheros enormes.
     func deleteForever(_ row: JunkRow) {
+        fputs("NOTCH-CLEAN dry-run definitivo \(row.agent)/\(row.label): \(row.paths.joined(separator: " | "))\n", stderr)
         DispatchQueue.global(qos: .utility).async { [weak self] in
             var failed = 0
             for path in row.paths {
-                do { try FileManager.default.removeItem(atPath: path) } catch { failed += 1 }
+                do { try FileManager.default.removeItem(atPath: path) } catch {
+                    failed += 1
+                    fputs("NOTCH-LIMPIEZA borrado-fallo \(path): \(error.localizedDescription)\n", stderr)
+                }
             }
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -1359,17 +1730,10 @@ final class JunkStore: ObservableObject {
     /// ¿El worktree tiene cambios sin commitear? Si falla el comando
     /// (sin git…), se bloquea por seguridad.
     static func worktreeIsDirty(_ path: String) -> Bool {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-        p.arguments = ["-C", path, "status", "--porcelain"]
-        let pipe = Pipe()
-        p.standardOutput = pipe
-        p.standardError = FileHandle.nullDevice
-        guard (try? p.run()) != nil else { return true }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
-        guard p.terminationStatus == 0 else { return true }
-        return !data.isEmpty
+        // `runCapture` ya devuelve nil si git falla: bloqueamos por
+        // seguridad (mismo criterio que antes).
+        guard let out = runCapture("/usr/bin/git", ["-C", path, "status", "--porcelain"]) else { return true }
+        return !out.isEmpty
     }
 
     /// "Limpiar todo": solo papelera y no-destructivos (nunca la base
@@ -1387,6 +1751,8 @@ final class JunkStore: ObservableObject {
     func cleanAll() {
         let all = cleanableRows.flatMap(\.paths)
         guard !all.isEmpty else { return }
+        // Dry-run agrupado del «Limpiar seguro».
+        fputs("NOTCH-CLEAN dry-run seguro (\(cleanableRows.count) filas): \(all.joined(separator: " | "))\n", stderr)
         let r = Self.trash(paths: all)
         lastCleaned = r.failed == 0
             ? "\(Self.formatBytes(cleanableBytes)) \(tr("mac.toTrash"))"
@@ -1409,6 +1775,8 @@ struct JunkSectionView: View {
     @ObservedObject var junk: JunkStore
     @ObservedObject private var settings = NotchSettings.shared
     var folded: Binding<Bool>
+    /// Uso del disco (0..1): semáforo de la cabecera (>85 % rojo).
+    var diskFrac: Double = 0
 
     private var allIdle: Bool { store.active.isEmpty }
 
@@ -1434,6 +1802,21 @@ struct JunkSectionView: View {
                         Text(tr("mac.measuring")).font(.notchMono(10)).foregroundStyle(.secondary)
                     } else if !junk.rows.isEmpty {
                         Text(JunkStore.formatBytes(junk.allBytes)).font(.notchMono(10)).foregroundStyle(Color.white.opacity(0.38)).monospacedDigit()
+                    }
+                    // Semáforo de disco: verde <70 % · ámbar <80 % ·
+                    // rojo por encima (el plan fija el aviso en85 %).
+                    if diskFrac > 0 {
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(severityColor(fraction: diskFrac))
+                                .frame(width: 7, height: 7)
+                                .shadow(color: severityColor(fraction: diskFrac).opacity(0.65), radius: 3)
+                            Text("\(Int((diskFrac * 100).rounded()))%")
+                                .font(.notchMono(10))
+                                .foregroundStyle(severityColor(fraction: diskFrac))
+                                .monospacedDigit()
+                        }
+                        .help(tr("mac.diskHelp"))
                     }
                     Spacer()
                     Image(systemName: "chevron.right")
@@ -1482,8 +1865,23 @@ struct JunkSectionView: View {
             )
     }
 
+    /// ¿La fila está bloqueada? Solo si el agente DUEÑO de esos
+    /// archivos está trabajando. Antes se bloqueaba con CUALQUIER
+    /// agente vivo — y OpenCode está casi siempre —, así que no se
+    /// podía borrar nada («le doy a eliminar y no hace nada»).
+    private func ownerBusy(_ row: JunkRow) -> Bool {
+        let name = row.agent.lowercased()
+        return store.active.contains { s in
+            let d = s.agent.displayName.lowercased()
+            return d == name || d.hasPrefix(name) || name.hasPrefix(d)
+        }
+    }
+
     @ViewBuilder
     private func rowButtons(_ row: JunkRow) -> some View {
+        // Familias sin agente (Docker, Android, Node, Cachés…) nunca
+        // se bloquean: no hay nada suyo corriendo que se pudiera romper.
+        let busy = ownerBusy(row)
         switch row.kind {
         case .trash:
             Button {
@@ -1492,39 +1890,42 @@ struct JunkSectionView: View {
                 Image(systemName: "trash").font(.system(size: 10))
             }
             .buttonStyle(NotchGhostButton(size: .mini))
-            .disabled(!allIdle)
-            .help(allIdle ? tr("mac.toTrash") : tr("mac.waitAgents"))
+            .disabled(busy)
+            .help(busy ? tr("mac.waitAgents") : tr("mac.toTrash"))
         case .vacuum:
             HStack(spacing: 4) {
                 Button(tr("mac.vacuum")) { junk.vacuum(row) }
                     .buttonStyle(NotchGhostButton(size: .mini, tint: Color(hex: "4C8FD8")))
-                    .disabled(!allIdle)
+                    .disabled(busy)
+                    .help(busy ? tr("mac.waitAgents") : tr("mac.vacuum"))
                 Button { confirmRow(row, forever: false) } label: {
                     Image(systemName: "trash").font(.system(size: 10))
                 }
                 .buttonStyle(NotchGhostButton(size: .mini, tint: Color(hex: "F2B33D")))
-                .disabled(!allIdle)
+                .disabled(busy)
+                .help(busy ? tr("mac.waitAgents") : tr("mac.toTrash"))
             }
         case .worktree:
             Button { worktreeAction(row) } label: {
                 Image(systemName: "trash").font(.system(size: 10))
             }
             .buttonStyle(NotchGhostButton(size: .mini, tint: Color(hex: "F2B33D")))
-            .disabled(!allIdle)
-            .help(allIdle ? tr("mac.toTrash") : tr("mac.waitAgents"))
+            .disabled(busy)
+            .help(busy ? tr("mac.waitAgents") : tr("mac.toTrash"))
         case .huge:
             HStack(spacing: 4) {
                 Button { confirmRow(row, forever: false) } label: {
                     Image(systemName: "trash").font(.system(size: 10))
                 }
                 .buttonStyle(NotchGhostButton(size: .mini, tint: Color(hex: "F2B33D")))
-                .disabled(!allIdle)
+                .disabled(busy)
+                .help(busy ? tr("mac.waitAgents") : tr("mac.toTrash"))
                 Button { confirmRow(row, forever: true) } label: {
                     Image(systemName: "xmark.bin.fill").font(.system(size: 10))
                 }
                 .buttonStyle(NotchGhostButton(size: .mini, tint: Color(hex: "E0574B")))
-                .disabled(!allIdle)
-                .help(tr("mac.deleteForever"))
+                .disabled(busy)
+                .help(busy ? tr("mac.waitAgents") : tr("mac.deleteForever"))
             }
         }
     }
@@ -1534,21 +1935,26 @@ struct JunkSectionView: View {
         if junk.rows.isEmpty, !junk.scanning {
             Text(tr("mac.noJunk")).font(.caption).foregroundStyle(.secondary)
         } else {
-            ForEach(junk.rows) { row in
-                HStack(spacing: 6) {
-                    levelBadge(row.level)
-                    Circle()
-                        .fill(agentColor(for: row.agent, default: Color.gray))
-                        .frame(width: 7, height: 7)
-                    Text("\(row.agent) · \(row.label)")
-                        .font(.notchMono(11)).foregroundStyle(.white.opacity(0.9)).lineLimit(1)
-                    Spacer()
-                    Text(JunkStore.formatBytes(row.bytes))
-                        .font(.notchMono(10)).foregroundStyle(.secondary).monospacedDigit()
-                    rowButtons(row)
+            // Detalle por foco: familias con cabecera y subtotal
+            // (con la lista corta no hace falta y solo añade ruido).
+            ForEach(junkGroups, id: \.name) { g in
+                if junk.rows.count > 6 {
+                    HStack(spacing: 6) {
+                        Text(g.name.uppercased())
+                            .font(.notchMono(9))
+                            .foregroundStyle(settings.accent.opacity(0.85))
+                            .kerning(1)
+                        Spacer()
+                        Text(JunkStore.formatBytes(g.bytes))
+                            .font(.notchMono(9))
+                            .foregroundStyle(Color.white.opacity(0.35))
+                            .monospacedDigit()
+                    }
+                    .padding(.top, 4)
                 }
+                ForEach(g.rows) { row in junkRow(row) }
             }
-            // Limpiar todo: solo papelera + re-descargables (jamás
+            // Limpiar seguro: solo papelera + re-descargables (jamás
             // datos destructivos: base de datos ni código).
             Button(allIdle ? tr("mac.cleanAll") : tr("mac.waitAgents")) {
                 confirmClean()
@@ -1561,8 +1967,53 @@ struct JunkSectionView: View {
         }
     }
 
+    /// Familias (agente) en orden de mayor a menor ocupación, con su
+    /// subtotal: es el «detalle por foco» del plan.
+    private var junkGroups: [(name: String, bytes: Int64, rows: [JunkRow])] {
+        var order: [String] = []
+        var map: [String: [JunkRow]] = [:]
+        for r in junk.rows where map[r.agent] == nil {
+            order.append(r.agent)
+            map[r.agent] = []
+        }
+        for r in junk.rows { map[r.agent]?.append(r) }
+        return order.compactMap { name in
+            guard let rows = map[name] else { return nil }
+            return (name, rows.map(\.bytes).reduce(0, +), rows)
+        }
+    }
+
+    private func junkRow(_ row: JunkRow) -> some View {
+        HStack(spacing: 6) {
+            levelBadge(row.level)
+            Circle()
+                .fill(agentColor(for: row.agent, default: Color.gray))
+                .frame(width: 7, height: 7)
+            Text("\(row.agent) · \(row.label)")
+                .font(.notchMono(11)).foregroundStyle(.white.opacity(0.9)).lineLimit(1)
+            // El sistema nos ha bloqueado alguna ruta: hace falta
+            // Acceso total a disco para ver su tamaño real.
+            if row.needsFDA {
+                Text("FDA")
+                    .font(.notchMono(8))
+                    .foregroundStyle(Color(hex: "F2B33D"))
+                    .padding(.horizontal, 5).padding(.vertical, 1)
+                    .background(Capsule().fill(Color(hex: "F2B33D").opacity(0.15)))
+                    .help(tr("mac.needsFDA"))
+            }
+            Spacer()
+            Text(JunkStore.formatBytes(row.bytes))
+                .font(.notchMono(10)).foregroundStyle(.secondary).monospacedDigit()
+            rowButtons(row)
+        }
+    }
+
     /// Papelera con confirmación explícita (datos destructivos).
     private func confirmRow(_ row: JunkRow, forever: Bool) {
+        // Diagnóstico: si «no hace nada», al menos se ve si el botón
+        // llegó a dispararse (y con qué fila).
+        fputs("NOTCH-LIMPIEZA confirm \(row.agent)/\(row.label) forever=\(forever)\n", stderr)
+        notchHidePanelForDialog()
         let a = NSAlert()
         a.messageText = tr("mac.dangerTitle")
         a.informativeText = tr(forever ? "mac.deleteBody" : "mac.dangerBody",
@@ -1593,6 +2044,7 @@ struct JunkSectionView: View {
             let dirty = JunkStore.worktreeIsDirty(path)
             DispatchQueue.main.async {
                 if dirty {
+                    notchHidePanelForDialog()
                     let a = NSAlert()
                     a.messageText = tr("mac.wtDirty")
                     a.informativeText = row.label
@@ -1608,6 +2060,7 @@ struct JunkSectionView: View {
     private func confirmClean() {
         let rows = junk.cleanableRows
         guard !rows.isEmpty else { return }
+        notchHidePanelForDialog()
         let a = NSAlert()
         a.messageText = tr("mac.cleanTitle", JunkStore.formatBytes(junk.cleanableBytes))
         var body = tr("mac.cleanBody", Set(rows.map(\.agent)).sorted().joined(separator: ", "))

@@ -252,6 +252,9 @@ final class MusicStore: ObservableObject {
     private var busy = false
     private var artworkToken = 0
     private var timer: Timer?
+    /// ¿Se ha visto ya algún tema? (para no anunciar el primero).
+    private var seenTrack = false
+    private let launched = Date()
 
     init() {
         // Poll propio cada 0.5 s: el color ilumina el notch aunque la
@@ -328,7 +331,16 @@ final class MusicStore: ObservableObject {
         if changed {
             fetchArtwork(app: r.app)
             // Aviso estilo Lumio: sale del notch la canción nueva.
-            NotificationCenter.default.post(name: .notchTrackChanged, object: nil)
+            // El PRIMER estado no es un cambio: si la app arranca con
+            // un tema ya cargado, el aviso sale sin motivo y esconde
+            // la tira de clima del notch (4,5 s) hasta que se abre el
+            // panel. Se salta solo si ese primer estado llega nada más
+            // arrancar; un tema que empieza después sí se anuncia.
+            let inicial = !seenTrack && Date().timeIntervalSince(launched) < 5
+            seenTrack = true
+            if !inicial {
+                NotificationCenter.default.post(name: .notchTrackChanged, object: nil)
+            }
         }
     }
 
@@ -493,18 +505,9 @@ final class MusicStore: ObservableObject {
     }
 
     private func runOut(_ source: String) -> String? {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        p.arguments = ["-e", source]
-        let pipe = Pipe(); p.standardOutput = pipe
-        p.standardError = FileHandle.nullDevice
-        guard (try? p.run()) != nil else { return nil }
-        // Leer antes de esperar (evita deadlock si la salida crece).
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
-        guard p.terminationStatus == 0 else { return nil }
-        return String(data: data, encoding: .utf8)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        // Leer antes de esperar (evita deadlock si la salida crece):
+        // lo hace ya el helper compartido `runCapture`.
+        runCapture("/usr/bin/osascript", ["-e", source], trim: true)
     }
 }
 

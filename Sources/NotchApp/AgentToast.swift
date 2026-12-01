@@ -13,16 +13,7 @@ struct AgentToastView: View {
     @ObservedObject var state: AgentToastState
 
     var body: some View {
-        GeometryReader { geo in
-            ZStack(alignment: .top) {
-                if state.visible {
-                    pill
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                }
-            }
-            .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
-        }
-        .animation(.snappy(duration: 0.35), value: state.visible)
+        ToastShell(visible: state.visible) { pill }
     }
 
     private var pill: some View {
@@ -64,23 +55,9 @@ struct AgentToastView: View {
         .liquidGlass(NotchSettings.shared.liquidGlass, radius: 18)
     }
 
+    /// Vidrio de la píldora, lavado con el color del agente.
     private var toastGlass: some View {
-        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
-        return ZStack {
-            shape.fill(.ultraThinMaterial)
-            shape.fill(Color.black.opacity(0.55))
-            // Lavado sutil con el color del agente.
-            if let hex = state.colorHex {
-                shape.fill(
-                    LinearGradient(
-                        colors: [Color(hex: hex).opacity(0.3), Color(hex: hex).opacity(0.08)],
-                        startPoint: .top, endPoint: .bottom
-                    )
-                )
-            }
-        }
-        .overlay(shape.stroke(Color.white.opacity(0.1), lineWidth: 1))
-        .shadow(radius: 16)
+        ToastGlass(tint: state.colorHex.map { Color(hex: $0) })
     }
 }
 
@@ -108,6 +85,8 @@ final class AgentToastState: ObservableObject {
 
     /// Muestra el aviso (reinicia si ya había uno).
     func announce(title: String, subtitle: String, colorHex: String?) {
+        // Modo examen: sin píldora (queda registrada para revisarla al salir).
+        guard !ExamMode.shared.shouldMute(title) else { return }
         gen += 1
         let g = gen
         hideWork?.cancel()
@@ -141,16 +120,11 @@ final class AgentToastController {
     var isPanelVisible: (() -> Bool)?
 
     func rebuild(notches: [ScreenNotch]) {
-        panels.forEach { $0.orderOut(nil) }
-        panels = []
-        for entry in notches where entry.layout.hasNotch {
-            let n = entry.layout.notchRect
-            let w: CGFloat = 340, h: CGFloat = 64
-            let frame = NSRect(x: n.midX - w / 2, y: n.minY - h - 10, width: w, height: h)
-            fputs("NOTCH-AGENTTOAST frame=\(frame)\n", stderr)
-            panels.append(makePanel(frame: frame))
+        rebuildToastPanels(&panels, notches: notches, tag: "AGENTTOAST") { frame in
+            let p = makeToastPanel(frame: frame)
+            p.contentView = NSHostingView(rootView: AgentToastView(state: state))
+            return p
         }
-        panels.forEach { $0.orderFrontRegardless() }
     }
 
     func show(session: AgentSession) {
@@ -167,25 +141,18 @@ final class AgentToastController {
         )
     }
 
-    func hide() { state.hideNow() }
-
-    private func makePanel(frame: NSRect) -> NSPanel {
-        let p = NSPanel(
-            contentRect: frame,
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
+    /// Aviso agrupado: varios agentes terminaron a la vez (una sola
+    /// píldora para toda la petición en vez de una por subagente).
+    func showSummary(title: String, subtitle: String) {
+        guard NotchSettings.shared.agentToastEnabled else { return }
+        guard isPanelVisible?() != true else { return }
+        state.announce(
+            title: title,
+            subtitle: subtitle,
+            colorHex: NotchSettings.shared.accentHex
         )
-        p.isOpaque = false
-        p.backgroundColor = .clear
-        p.hasShadow = false
-        p.level = .screenSaver
-        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
-        p.hidesOnDeactivate = false
-        // Solo luz: nunca intercepta clics (ni siquiera visible).
-        p.ignoresMouseEvents = true
-        p.contentView = NSHostingView(rootView: AgentToastView(state: state))
-        return p
     }
+
+    func hide() { state.hideNow() }
 }
 #endif

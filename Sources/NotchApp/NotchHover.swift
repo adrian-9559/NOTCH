@@ -52,7 +52,10 @@ final class NotchHoverController {
             armed = false; outsideElapsed = 0
             if inNotch {
                 enterStreak += 1
-                if enterStreak >= 2 {
+                // Retardo de apertura (Ajustes → Comportamiento):
+                // los2 polls base (0,24 s) más lo que el usuario pida.
+                let needed = 2 + Int(max(0, NotchSettings.shared.hoverDelay) / interval)
+                if enterStreak >= needed {
                     enterStreak = 0
                     armed = true
                     onEnter?()

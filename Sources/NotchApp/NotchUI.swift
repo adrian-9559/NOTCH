@@ -40,6 +40,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var quietSinceToast: [AgentID: Bool] = [:]
     /// Cola del aviso de agente: sale cuando ningún otro aviso está fuera.
     private var toastQueueGen = 0
+    /// Avisos de fin encolados por agente: solo salen cuando YA NO
+    /// trabaja nadie (una píldora para toda la petición, no por subagente).
+    private var pendingDone: [AgentID: AgentSession] = [:]
+    /// Reloj de persistencia en curso (agente → gen): el flush espera a
+    /// que todos los dones confirmados terminen de comprobarse.
+    private var awaitingPersistence: [AgentID: Int] = [:]
+    /// Cuándo empezó a haber pendientes (válvula anti-bloqueo).
+    private var pendingSince: Date?
+    /// Generación del reintento de flush (cancela colgados).
+    private var flushRetryGen = 0
     /// Cola del aviso de espera: igual, con su generación.
     private var waitQueueGen = 0
     private var waitToast = WaitingToastController()
@@ -51,7 +61,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var hover = NotchHoverController()
     /// Poll del bocadillo de navbar (las tracking areas no llegan aquí).
     private var navPoll: Timer?
-    /// Atajo global del portapapeles (doble ⌘ derecho).
+    /// Atajo global del portapapeles (configurable en Atajos).
     private var clipHotKey = ClipHotKey()
     private var notchAnchorX: CGFloat?
     private var notchTopY: CGFloat?
@@ -60,6 +70,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var timer: Timer?
     /// Marcas de agentes ya avisadas por la auditoría (dedupe).
     private var unmappedLogged = Set<String>()
+    /// Entregas ya avisadas a <24 h (persistido: no se repite al
+    /// reiniciar la app).
+    private var remindedDeliveries: Set<String> =
+        Set(UserDefaults.standard.stringArray(forKey: "notchDeliverReminded") ?? [])
+
+    /// Al salir, mata las shells de la pestaña Terminal: sin esto
+    /// los procesos zsh quedan huérfanos corriendo en segundo plano.
+    func applicationWillTerminate(_ notification: Notification) {
+        TerminalStore.shared.terminateAll()
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -90,7 +110,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         MiniTabs.register()
         configureScreens()
         rebuildWindow()
-        installOfficeHotKey()
         installHover()
         installNavHover()
         installClipboard()
@@ -119,11 +138,78 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             UNUserNotificationCenter.current().delegate = self
         }
 
+        // Ajustes y el panel del notch pueden estar ABiertos a la vez:
+        // si el panel está desplegado, Ajustes se baja por debajo
+        // (si no, el panel —nivel screenSaver— la tapaba).
+        SettingsWindowController.onShow = { [weak self] in
+            guard let self, self.windowController?.isVisible == true else { return }
+            SettingsWindowController.shared.moveBelow(panelBottom: self.windowController?.frame.minY)
+        }
+        // Ídem para los avisos del sistema (papelera, borrado
+        // definitivo, terminar proceso): si no, el panel tapaba el
+        // mensaje de macOS.
+        NotificationCenter.default.addObserver(
+            forName: .notchHidePanel, object: nil, queue: .main
+        ) { [weak self] _ in self?.hidePanel() }
+
         // Depuración/atajos de lanzamiento: --settings abre el modal de
         // ajustes al arrancar (útil para capturas y para usuarios).
         if CommandLine.arguments.contains("--settings") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
                 self?.openSettings()
+            }
+            // --settings-close: reproduce el cierre NATIVO (✕/⌘W) y
+            // vuelve a leer `isVisible` (era el camino del SIGSEGV al
+            // cerrar Ajustes y luego pasar por el notch).
+            if CommandLine.arguments.contains("--settings-close") {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                    SettingsWindowController.shared.performNativeClose()
+                    fputs("NOTCH-SET cerrado nativamente\n", stderr)
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+                    fputs("NOTCH-SET tras-cierre isVisible=\(SettingsWindowController.shared.isVisible)\n", stderr)
+                }
+            }
+            // --settings-page <id> además salta a esa página (apertura
+            // directa de un apartado). Se espera a que la vista exista:
+            // recién creada todavía no se ha suscrito al aviso.
+            if let i = CommandLine.arguments.firstIndex(of: "--settings-page"),
+               i + 1 < CommandLine.arguments.count {
+                let id = CommandLine.arguments[i + 1]
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
+                    NotificationCenter.default.post(
+                        name: .notchShowSettingsPage, object: id)
+                }
+            }
+        }
+        // Utilidad de diagnóstico: captura de pantalla bajo demanda
+        // (ver ScreenGrab). `--screenshot <ruta>` al arrancar o aviso
+        // distribuido `notch.screenshot` con userInfo["path"].
+        if let i = CommandLine.arguments.firstIndex(of: "--screenshot"),
+           i + 1 < CommandLine.arguments.count {
+            let path = CommandLine.arguments[i + 1]
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) {
+                ScreenGrab.capture(to: path)
+            }
+        }
+        DistributedNotificationCenter.default().addObserver(
+            forName: ScreenGrab.note, object: nil, queue: .main
+        ) { note in
+            guard let path = note.userInfo?["path"] as? String else { return }
+            ScreenGrab.capture(to: path)
+        }
+
+        // --open abre el panel del notch al arrancar.
+        // --tab <id> además selecciona esa pestaña (capturas/pruebas).
+        if CommandLine.arguments.contains("--open") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+                self?.hover.disarm()
+                self?.showPanel()
+                if let i = CommandLine.arguments.firstIndex(of: "--tab"),
+                   i + 1 < CommandLine.arguments.count {
+                    let id = CommandLine.arguments[i + 1]
+                    NotificationCenter.default.post(name: .notchShowTab, object: id)
+                }
             }
         }
     }
@@ -156,6 +242,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     private func showPanel() {
+        fputs("NOTCH-PANEL visible\n", stderr)
         toast.hide()
         agentToast.hide()
         waitToast.hide()
@@ -163,12 +250,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         msgToast.hide()
         lights.setPanelOpen(true)
         windowController?.show(anchorX: notchAnchorX, topY: notchTopY)
+        // Con Ajustes abierto, las dos conviven: Ajustes se baja
+        // por debajo del panel para no quedar tapada.
+        SettingsWindowController.shared.moveBelow(panelBottom: windowController?.frame.minY)
     }
 
     /// Avisa con píldora (como la de música) cuando un agente termina
     /// DE VERDAD. Endurecido contra subagentes: el done debe durar 45 s
     /// y, si ya se avisó sin quietud de por medio (mismo request),
     /// se suprime en vez de spamear.
+    ///
+    /// Además los avisos se AGRUPAN: un done no sale solo, se encola y
+    /// el flush solo dispara cuando ya no trabaja ni espera nadie —
+    /// una sola píldora al acabar toda la petición, no una por subagente.
     private func announceFinished(_ fresh: [AgentSession]) {
         let present = Set(fresh.map(\.agent))
         // Quietud o desaparición = fin del request: el próximo done avisa.
@@ -213,21 +307,87 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             }
             doneGen[s.agent, default: 0] += 1
             let gen = doneGen[s.agent]!
+            awaitingPersistence[s.agent] = gen
             DispatchQueue.main.asyncAfter(deadline: .now() + EpisodeJudge.donePersistence) { [weak self] in
-                guard let self,
-                      self.doneGen[s.agent] == gen,
+                guard let self else { return }
+                if self.awaitingPersistence[s.agent] == gen {
+                    self.awaitingPersistence.removeValue(forKey: s.agent)
+                }
+                guard self.doneGen[s.agent] == gen,
                       self.lastAgentStatus[s.agent] == .done else { return }
+                // Solo avisa si lo lanzó el USUARIO (terminal/NOTCH):
+                // los procesos que arranca otra app o que corren en
+                // segundo plano no deben soltar píldoras.
+                guard self.store.shouldNotify(s) else {
+                    fputs("NOTCH-EPISODE agent=\(s.agent.rawValue) done-omitido (no lo lanzó el usuario)\n", stderr)
+                    return
+                }
                 self.lastDoneToast[s.agent] = Date()
                 self.quietSinceToast[s.agent] = false
-                fputs("NOTCH-EPISODE agent=\(s.agent.rawValue) done-toast\n", stderr)
-                self.requestAgentToast(s)
-                // Aviso externo (Telegram) + WhatsApp (si activados).
-                let msg = tr("toast.done", s.agent.displayName)
-                ExternalNotify.shared.notify(msg, event: .done)
-                if ExternalNotify.shared.waOpenDone {
-                    ExternalNotify.shared.openWhatsApp(msg)
-                }
+                fputs("NOTCH-EPISODE agent=\(s.agent.rawValue) done-pending\n", stderr)
+                // En cola: el flush decide cuándo sale (al acabar todo).
+                self.pendingDone[s.agent] = s
+                if self.pendingSince == nil { self.pendingSince = Date() }
+                self.flushPendingDone()
             }
+        }
+        // Si esto deja todo en quietud, aprovecha para flushear.
+        flushPendingDone()
+    }
+
+    /// Dispara el aviso agrupado SOLO cuando ya no trabaja ni espera
+    /// nadie. Si aún hay working/waiting, se queda a la espera (con
+    /// válvula de seguridad por si un detector se queda clavado).
+    private func flushPendingDone() {
+        guard !pendingDone.isEmpty else { return }
+        let sessions = store.sessions
+        let busy = sessions.contains { $0.status == .working || $0.status == .waiting }
+        if busy {
+            if let since = pendingSince, Date().timeIntervalSince(since) > 1800 {
+                fputs("NOTCH-EPISODE flush por tiempo (bloqueado >30 min)\n", stderr)
+            } else {
+                // Reintenta: sin esto, si el estado deja de cambiar
+                // (agente clavado en working) nadie volvería a llamar
+                // y la válvula de seguridad nunca se dispararía.
+                scheduleFlushRetry()
+                return
+            }
+        }
+        let done = Array(pendingDone.values)
+        pendingDone = [:]
+        pendingSince = nil
+        flushRetryGen += 1 // cancela reintentos colgados
+        fputs("NOTCH-EPISODE flush n=\(done.count) agentes=\(done.map { $0.agent.rawValue }.joined(separator: ","))\n", stderr)
+        if done.count == 1, let only = done.first {
+            requestAgentToast { [weak self] in self?.agentToast.show(session: only) }
+            notifyDone(tr("toast.done", only.agent.displayName))
+        } else {
+            let names = done.map { $0.agent.displayName }
+            let subtitle = String(format: tr("toast.allDoneSub"), names.count, names.joined(separator: ", "))
+            requestAgentToast { [weak self] in self?.agentToast.showSummary(title: tr("toast.allDone"), subtitle: subtitle) }
+            notifyDone(subtitle)
+        }
+    }
+
+    /// Reintenta el flush en30 s si sigue bloqueado (un solo intento
+    /// en vuelo: la generación cancela los colgados al flushear).
+    private func scheduleFlushRetry() {
+        flushRetryGen += 1
+        let gen = flushRetryGen
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in
+            guard let self, self.flushRetryGen == gen, !self.pendingDone.isEmpty else { return }
+            self.flushPendingDone()
+        }
+    }
+
+    /// Aviso externo (Telegram + WhatsApp) de fin de tarea.
+    private func notifyDone(_ msg: String) {
+        // Modo examen: ni Telegram ni WhatsApp. Se corta aquí arriba
+        // para no duplicar el registro (notify() también pregunta).
+        guard !ExamMode.shared.shouldMute(msg) else { return }
+        ExternalNotify.shared.notify(msg, event: .done)
+        if ExternalNotify.shared.waOpenDone {
+            ExternalNotify.shared.openWhatsApp(msg)
         }
     }
 
@@ -242,6 +402,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                       self.waitGen[s.agent] == gen,
                       // La pregunta sigue viva en CUALQUIER instancia.
                       self.store.sessions.contains(where: { $0.agent == s.agent && $0.status == .waiting }) else { return }
+                // Mismo criterio que el done: solo agentes lanzados
+                // por el usuario (ni píldoras ni Telegram/WhatsApp).
+                guard self.store.shouldNotify(s) else {
+                    fputs("NOTCH-EPISODE agent=\(s.agent.rawValue) wait-omitido (no lo lanzó el usuario)\n", stderr)
+                    return
+                }
                 fputs("NOTCH-EPISODE agent=\(s.agent.rawValue) wait-toast\n", stderr)
                 self.requestWaitToast(s)
                 ExternalNotify.shared.notify(
@@ -253,20 +419,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     /// Cola: el aviso de agente espera a que no haya otro aviso fuera
     /// (el de música dura 4.5 s, el de agente 5 s): salen uno detrás de otro.
-    private func requestAgentToast(_ s: AgentSession) {
+    private func requestAgentToast(_ show: @escaping () -> Void) {
         toastQueueGen += 1
-        pumpAgentToast(s, gen: toastQueueGen, attempt: 0)
+        pumpAgentToast(show, gen: toastQueueGen, attempt: 0)
     }
 
-    private func pumpAgentToast(_ s: AgentSession, gen: Int, attempt: Int) {
+    private func pumpAgentToast(_ show: @escaping () -> Void, gen: Int, attempt: Int) {
         guard gen == toastQueueGen, attempt < 12 else { return }
         if toast.state.visible || agentToast.state.visible || waitToast.state.visible || reminderToast.state.visible || msgToast.state.visible {
             DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
-                self?.pumpAgentToast(s, gen: gen, attempt: attempt + 1)
+                self?.pumpAgentToast(show, gen: gen, attempt: attempt + 1)
             }
             return
         }
-        agentToast.show(session: s)
+        show()
     }
 
     /// Cola del aviso de espera: igual que la de fin, con su generación.
@@ -287,14 +453,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     private func hidePanel() {
+        fputs("NOTCH-PANEL oculto\n", stderr)
         lights.setPanelOpen(false)
         windowController?.hide()
+        // El panel se retira: Ajustes vuelve a su sitio.
+        SettingsWindowController.shared.restorePosition()
     }
 
     @objc private func refreshNow() {
         store.refresh()
         let n = store.active.count
         statusItem.button?.title = n > 0 ? tr("menu.statusOn", n) : tr("menu.statusOff")
+        checkDeliveryReminder()
+    }
+
+    /// Aviso de entrega/examen a menos de 24 h, una sola vez por
+    /// evento (la marca se guarda en UserDefaults). Con el panel
+    /// abierto no se avisa y no se marca: el próximo tick reintenta.
+    private func checkDeliveryReminder() {
+        guard NotchSettings.shared.remindersEnabled else { return }
+        guard let e = DeliveryStore.shared.startsWithin24h() else { return }
+        guard !remindedDeliveries.contains(e.id) else { return }
+        guard windowController?.isVisible != true else { return }
+        remindedDeliveries.insert(e.id)
+        UserDefaults.standard.set(Array(remindedDeliveries), forKey: "notchDeliverReminded")
+        fputs("NOTCH-DELIVER aviso id=\(e.id.prefix(12))\n", stderr)
+        reminderToast.show(title: e.title, subtitle: tr("deliver.soon24"))
+        ExternalNotify.shared.notify("⏳ \(e.title) — \(tr("deliver.soon24"))", event: .reminder)
     }
 
     @objc private func openSettings() {
@@ -384,7 +569,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
         MsgSniffer.shared.start()
         // Mientras sale el aviso de canción, la píldora se quita y vuelve al irse.
+        // OJO: solo cuenta si el aviso se ve DE VERDAD: la vista del aviso
+        // no pinta nada sin título, y con `visible` huérfano la tira de
+        // clima del notch quedaba escondida sin ningún aviso en pantalla.
         toast.state.$visible
+            .combineLatest(NotchContext.shared.music.$title)
+            .map { visible, title in visible && !title.isEmpty }
             .receive(on: DispatchQueue.main)
             .sink { [weak self] in self?.lights.setToastShowing($0) }
             .store(in: &cancellables)
@@ -411,7 +601,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                     panel: self?.windowController?.isVisible == true ? self?.windowController?.frame : nil,
                     visible: self?.windowController?.isVisible ?? false)
         }
-        hover.onEnter = { [weak self] in self?.showPanel() }
+        hover.onEnter = { [weak self] in
+            // Se puede abrir el panel CON Ajustes abierto: en ese
+            // caso Ajustes se baja para no quedar tapado (ver
+            // SettingsWindowController.moveBelow).
+            self?.showPanel()
+        }
         hover.onLeave = { [weak self] in self?.hidePanel() }
         hover.start()
     }
@@ -445,7 +640,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
     }
 
-    /// Portapapeles: vigila en memoria + atajo global Win+V.
+    /// Portapapeles: vigila en memoria + atajo global configurable.
     private func installClipboard() {
         NotchContext.shared.clips.start()
         clipHotKey.onFire = { [weak self] in
@@ -487,12 +682,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let panelOpen = windowController?.isVisible == true
         var notified: [UUID] = []
         for t in due {
+            // Modo examen: no se avisa, pero SÍ se marca. Si no, el
+            // scheduler la volvería a disparar cada 30 s y la cuenta de
+            // suprimidos se dispararía con el mismo recordatorio.
+            let muted = ExamMode.shared.active
             // Aviso externo del recordatorio (Telegram, si está activo).
             ExternalNotify.shared.notify("⏰ \(t.title)", event: .reminder)
             // Con el panel abierto ya ves las tareas: sin píldora (pero el
             // sistema sí suena) y no se marca hasta avisar de verdad.
-            let pill = (t.notifyMode == .pill || t.notifyMode == .both) && !panelOpen
-            let system = t.notifyMode == .system || t.notifyMode == .both
+            let pill = (t.notifyMode == .pill || t.notifyMode == .both) && !panelOpen && !muted
+            let system = (t.notifyMode == .system || t.notifyMode == .both) && !muted
             if pill {
                 reminderToast.show(title: t.title, subtitle: ReminderText.subtitle(for: t))
                 notified.append(t.id)
@@ -501,6 +700,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 ReminderSystem.send(t)
                 if !notified.contains(t.id) { notified.append(t.id) }
             }
+            if muted { notified.append(t.id) }
             if pill || system {
                 fputs("NOTCH-EPISODE reminder task=\(t.title.prefix(40)) mode=\(t.notifyMode.rawValue)\n", stderr)
             }
@@ -519,7 +719,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         menu.addItem(NSMenuItem(title: tr("menu.quit"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         statusItem.menu = menu
         installMenuHoverToggle()
-        installOfficeHotKeyHint()
     }
 
     private func installMenuHoverToggle() {
@@ -533,27 +732,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         statusItem.menu?.insertItem(item, at: 0)
     }
 
-    private func installOfficeHotKeyHint() {
-        if OfficeHotKey.shared.isAvailable {
-            let item = NSMenuItem(title: tr("menu.hotkey"), action: nil, keyEquivalent: "")
-            item.isEnabled = false
-            statusItem.menu?.insertItem(item, at: 0)
-        }
-    }
-
     @objc private func toggleHover(_ sender: NSMenuItem) {
         hover.isEnabled.toggle()
         sender.state = hover.isEnabled ? .on : .off
     }
 
-    // MARK: - Notch: doble-tap de ⌘ derecha (con fallback al menú si no hay permiso)
-
-    private func installOfficeHotKey() {
-        OfficeHotKey.shared.onDoubleTap = { [weak self] in
-            self?.toggleNotch()
-        }
-        OfficeHotKey.shared.install()
-    }
 }
 
 /// Punto de extensión para los siguientes lotes. Si ningún lote lo

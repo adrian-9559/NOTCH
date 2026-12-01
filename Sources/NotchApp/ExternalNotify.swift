@@ -96,6 +96,10 @@ final class ExternalNotify {
 
     /// Aviso de evento (best-effort: nunca bloquea ni rompe el panel).
     func notify(_ text: String, event: Event) {
+        // Modo examen: se registra el texto (para revisarlo al salir)
+        // ANTES de comprobar tgEnabled, así también se cuenta si
+        // Telegram está apagado.
+        guard !ExamMode.shared.shouldMute(text) else { return }
         guard tgEnabled else { return }
         send(text, event: event) { ok in
             if !ok { fputs("NOTCH-TG fail event\n", stderr) }

@@ -13,6 +13,9 @@ Todo ocurre en tu Mac. Sin cuentas, sin tracking, sin Screen Recording.
 
 ## Instalación
 
+> **Formas oficiales y permisos en [`INSTALL.md`](INSTALL.md)** (zip
+> notarizado o build local). Lo de abajo es el resumen para developers.
+
 Opción A — compilar tú mismo:
 
 ```sh

@@ -1,5 +1,7 @@
 #if os(macOS)
 import AppKit
+import Combine
+import NotchCore
 import SwiftUI
 
 /// Pestaña Agenda: próximos eventos de Calendario (EventKit, local).
@@ -9,6 +11,9 @@ import SwiftUI
 struct AgendaView: View {
     @ObservedObject private var cal = CalService.shared
     @ObservedObject private var settings = NotchSettings.shared
+    /// Entregas/exámenes (las consulta DeliveryStore cada 5 min, no
+    /// cada 30 s como el resto de la agenda).
+    @ObservedObject private var deliveries = NotchContext.shared.deliveries
     @State private var today: [CalEvent] = []
     @State private var tomorrow: [CalEvent] = []
     @State private var now = Date()
@@ -19,6 +24,8 @@ struct AgendaView: View {
             if cal.auth != .granted {
                 enableCard
             } else {
+                // Lo primero: lo que hay que entregar o rendir.
+                deliverySection
                 daySection(tr("agenda.today"), events: today, live: true)
                 if !tomorrow.isEmpty {
                     daySection(tr("agenda.tomorrow"), events: tomorrow, live: false)
@@ -34,6 +41,79 @@ struct AgendaView: View {
             now = d
             reload()
         }
+    }
+
+    // MARK: - Entregas y exámenes
+
+    private var deliverySection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            NotchTag(icon: "shippingbox", text: tr("deliver.title"),
+                     color: Color(hex: "E0574B"),
+                     trailing: deliveries.upcoming.isEmpty ? nil : "\(deliveries.upcoming.count)")
+            if deliveries.upcoming.isEmpty {
+                Text(tr("deliver.empty"))
+                    .font(.caption)
+                    .foregroundStyle(Color.white.opacity(0.4))
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.vertical, 6)
+            } else {
+                ForEach(deliveries.upcoming) { e in deliveryRow(e) }
+            }
+        }
+    }
+
+    private func deliveryRow(_ e: CalEvent) -> some View {
+        let secs = e.start.timeIntervalSince(now)
+        let isExam = DeliveryFilter.kind(title: e.title) == .exam
+        let urgent = secs < 86_400
+        return HStack(spacing: 8) {
+            Image(systemName: isExam ? "pencil.tip" : "shippingbox")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(Color(hex: "E0574B"))
+                .frame(width: 22, height: 22)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(Color(hex: "E0574B").opacity(0.15))
+                )
+            VStack(alignment: .leading, spacing: 1) {
+                Text(e.isAllDay ? tr("agenda.allDay")
+                     : e.start.formatted(date: .omitted, time: .shortened))
+                    .font(.notchMono(10))
+                    .foregroundStyle(Color.white.opacity(0.55))
+                Text(countdown(e, now: now))
+                    .font(.notchMono(9))
+                    .foregroundStyle(urgent ? Color(hex: "E0574B") : Color.white.opacity(0.45))
+            }
+            .frame(width: 78, alignment: .leading)
+
+            Text(e.title)
+                .font(.system(size: 12, weight: urgent ? .semibold : .regular))
+                .foregroundStyle(Color.white.opacity(urgent ? 0.95 : 0.7))
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Spacer(minLength: 4)
+
+            if let url = e.url, ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
+                Button(tr("agenda.join")) { NSWorkspace.shared.open(url) }
+                    .buttonStyle(NotchGhostButton(size: .mini, tint: settings.accent))
+            }
+        }
+        .padding(.vertical, 3)
+        .padding(.horizontal, urgent ? 6 : 0)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(urgent ? Color(hex: "E0574B").opacity(0.10) : Color.clear)
+        )
+    }
+
+    /// Cuenta atrás: «2 d», «5 h», «hoy», o la hora si ya empezó.
+    private func countdown(_ e: CalEvent, now: Date) -> String {
+        let secs = e.start.timeIntervalSince(now)
+        if secs >= 86_400 { return tr("deliver.days", Int(secs / 86_400)) }
+        if secs >= 3_600 { return tr("deliver.hours", Int(secs / 3_600)) }
+        if secs > 0 { return tr("deliver.today") }
+        return e.start.formatted(date: .omitted, time: .shortened)
     }
 
     private var enableCard: some View {

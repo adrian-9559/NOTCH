@@ -174,10 +174,14 @@ struct ClipboardView: View {
     }
 }
 
-// MARK: - Atajo global: doble ⌘ derecho
+// MARK: - Atajo global del portapapeles (configurable en Atajos)
 
-/// Doble pulsación de Command derecho en <0,35 s. Requiere Input
-/// Monitoring (sin él, macOS no entrega el monitor global).
+/// Doble pulsación configurable: por defecto el doble ⌘ DERECHO
+/// (legado); si el usuario elige una tecla en Ajustes → Atajos, doble
+/// toque de esa tecla en <0,35 s. El monitor global NO consume el
+/// evento: escribir la tecla sigue funcionando en cualquier app (y la
+/// doble pulsación protege: un «1º» suelto no abre nada). Requiere
+/// Input Monitoring (sin él, macOS no entrega el monitor global).
 final class ClipHotKey {
     var onFire: (() -> Void)?
     private var monitor: Any?
@@ -185,19 +189,37 @@ final class ClipHotKey {
 
     func start() {
         stop()
-        monitor = NSEvent.addGlobalMonitorForEvents(matching: [.flagsChanged, .keyDown]) { [weak self] event in
+        let modo = NotchSettings.shared.clipHotkeyKey.isEmpty
+            ? "doble ⌘ derecho" : "tecla \(NotchSettings.shared.clipHotkeyKey)"
+        fputs("NOTCH-CLIP atajo instalado (modo: \(modo))\n", stderr)
+        monitor = NSEvent.addGlobalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] event in
             guard let self else { return }
-            if event.type == .keyDown {
-                self.lastDown = nil // otra tecla rompe la doble pulsación
-                return
+            if ProcessInfo.processInfo.environment["NOTCH_CLIP_DEBUG"] != nil, event.type == .keyDown {
+                fputs("NOTCH-CLIPDBG type=\(event.type.rawValue) chars=\(event.characters ?? "nil") base=\(event.charactersIgnoringModifiers ?? "nil")\n", stderr)
             }
-            guard event.keyCode == 54, event.modifierFlags.contains(.command) else {
-                if event.type == .flagsChanged { self.lastDown = nil }
-                return
+            guard NotchSettings.shared.clipHotkeyEnabled else { self.lastDown = nil; return }
+            let custom = NotchSettings.shared.clipHotkeyKey
+            if custom.isEmpty {
+                // Legado: doble ⌘ DERECHO (keyCode54).
+                if event.type == .keyDown { self.lastDown = nil; return }
+                guard event.keyCode == 54, event.modifierFlags.contains(.command) else {
+                    if event.type == .flagsChanged { self.lastDown = nil }
+                    return
+                }
+            } else {
+                // Tecla elegida en Atajos: doble toque; otra tecla
+                // rompe la racha. Insensible a mayúsculas para que
+                // «v» valga con y sin Shift.
+                guard event.type == .keyDown else { return }
+                let base = (event.charactersIgnoringModifiers ?? "").lowercased()
+                let raw = (event.characters ?? "").lowercased()
+                let want = custom.lowercased()
+                guard base == want || raw == want else { self.lastDown = nil; return }
             }
             let now = Date()
             if let prev = self.lastDown, now.timeIntervalSince(prev) < 0.35 {
                 self.lastDown = nil
+                fputs("NOTCH-CLIP atajo disparado\n", stderr)
                 DispatchQueue.main.async { self.onFire?() }
             } else {
                 self.lastDown = now
@@ -312,7 +334,7 @@ struct ClipPopupView: View {
                     .foregroundStyle(Color.white.opacity(0.55))
                     .kerning(1.2)
                 Spacer()
-                Text("esc")
+                Text("Esc")
                     .font(.notchMono(9))
                     .foregroundStyle(Color.white.opacity(0.35))
                     .padding(.horizontal, 5).padding(.vertical, 1)

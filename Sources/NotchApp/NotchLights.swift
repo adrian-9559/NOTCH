@@ -12,6 +12,9 @@ struct NotchLightsView: View {
     @ObservedObject private var music = NotchContext.shared.music
     /// Para re-renderizar al cambiar Liquid Glass en Ajustes.
     @ObservedObject private var settings = NotchSettings.shared
+    /// Alto de la píldora: el del notch físico (37,5 pt) para que no
+    /// sobresalga por debajo del corte de Apple.
+    var height: CGFloat = 40
     var onTap: () -> Void = {}
 
     /// Firma para animar la aparición y el progreso.
@@ -76,7 +79,7 @@ struct NotchLightsView: View {
                 }
             }
             .padding(.horizontal, 10)
-            .frame(width: 300, height: 40)
+            .frame(width: 300, height: height)
             .background(pillGlass)
             .liquidGlass(settings.liquidGlass, radius: 16, topFlat: true)
             .opacity(music.playing ? 1 : 0.8)
@@ -88,29 +91,40 @@ struct NotchLightsView: View {
         .animation(.easeInOut(duration: 0.4), value: musicSig)
     }
 
+    @ViewBuilder
     private var pillGlass: some View {
         // Arriba pegada al borde (como si saliera del notch), abajo redonda.
         let shape = UnevenRoundedRectangle(
             cornerRadii: .init(topLeading: 0, bottomLeading: 16, bottomTrailing: 16, topTrailing: 0),
             style: .continuous
         )
-        let edge = music.tint ?? .white
-        // Fondo completamente negro: el color solo vive en el aura y la
-        // onda. Abajo, un filo sutil del color (arriba negro puro).
-        let bottomFade = LinearGradient(
-            stops: [
-                .init(color: .clear, location: 0),
-                .init(color: .black, location: 0.45),
-                .init(color: .black, location: 1),
-            ],
-            startPoint: .top,
-            endPoint: .bottom
-        )
-        return shape.fill(Color.black)
-            .overlay(
-                shape.stroke(edge.opacity(0.6), lineWidth: 1)
-                    .mask(bottomFade)
+        // Modo Liquid Glass: sin fondo propio, solo el vidrio real de
+        // Apple (.glassEffect). En macOS<26, material translúcido.
+        if settings.liquidGlass {
+            if #available(macOS 26.0, *) {
+                shape.fill(Color.clear)
+            } else {
+                shape.fill(.ultraThinMaterial)
+            }
+        } else {
+            let edge = music.tint ?? .white
+            // Fondo completamente negro: el color solo vive en el aura y la
+            // onda. Abajo, un filo sutil del color (arriba negro puro).
+            let bottomFade = LinearGradient(
+                stops: [
+                    .init(color: .clear, location: 0),
+                    .init(color: .black, location: 0.45),
+                    .init(color: .black, location: 1),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
             )
+            shape.fill(Color.black)
+                .overlay(
+                    shape.stroke(edge.opacity(0.6), lineWidth: 1)
+                        .mask(bottomFade)
+                )
+        }
     }
 
     private func fmt(_ seconds: Double) -> String {
@@ -128,6 +142,12 @@ final class NotchLightsController {
     private var hasSong = false
     private var panelOpen = false
     private var toastShowing = false
+    /// Último estado de la tira publicado (para loguear solo cambios).
+    private var lastStripShown: Bool?
+    /// Borde superior que debe tocar la píldora/tira (= tope de la
+    /// pantalla). Sirve de garantía: si al ordenar la ventana AppKit
+    /// la bajara (constrainFrameRect), aquí se vuelve a subir.
+    private var stripTop: CGFloat?
 
     /// Reconstruye la píldora para las pantallas actuales. Solo se
     /// muestra con música (carátula disponible); sin música, nada.
@@ -138,15 +158,22 @@ final class NotchLightsController {
         weatherPanels = []
         for entry in notches where entry.layout.hasNotch {
             let n = entry.layout.notchRect
-            // Misma forma y sitio para píldora y tira (300×40 pegada
+            // Misma forma y sitio para píldora y tira (300×h pegada
             // arriba). OJO: el corte físico del notch (x856–1064 aquí)
             // no tiene píxeles — por eso la temperatura va a la
             // DERECHA (fuera del recorte) y el centro queda libre.
-            let w: CGFloat = 300, h: CGFloat = 40
+            // La altura NUNCA supera la del notch físico (37,5 pt):
+            // con 40 fijos la píldora sobresalía 2,5 pt por debajo
+            // del corte de Apple. Se le resta solo un pelín (0,5 pt)
+            // para que siga MÁS BAJA que el corte; el borde superior
+            // queda clavado al de la pantalla (y = maxY =1243 aquí).
+            let w: CGFloat = 300
+            let h = min(40, n.height - 0.5)
+            stripTop = n.maxY
             let frame = NSRect(x: n.midX - w / 2, y: n.maxY - h, width: w, height: h)
-            weatherPanels.append(makeStripPanel(frame: frame))
+            weatherPanels.append(makeStripPanel(frame: frame, height: h))
             fputs("NOTCH-LIGHTS notch=\(n) pill=\(frame)\n", stderr)
-            panels.append(makePanel(frame: frame, onTap: onTap))
+            panels.append(makePanel(frame: frame, height: h, onTap: onTap))
         }
         cancellables.removeAll()
         // El parte puede llegar DESPUÉS (red): al entrar la temperatura,
@@ -168,6 +195,20 @@ final class NotchLightsController {
             }
             .store(in: &cancellables)
         updateVisibility()
+        // Garantía de borde: si al ordenar la ventana AppKit la
+        // bajara (constrainFrameRect, para no invadir la barra de
+        // menús), aquí se vuelve a subir al tope de la pantalla.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let top = self.stripTop else { return }
+            for p in self.weatherPanels + self.panels {
+                if p.frame.maxY < top {
+                    var f = p.frame
+                    f.origin.y = top - f.size.height
+                    p.setFrame(f, display: true)
+                }
+                fputs("NOTCH-LIGHTS tira-real frame=\(p.frame) topObjetivo=\(top)\n", stderr)
+            }
+        }
     }
 
     /// La píldora estorba con el panel abierto o con el aviso: fuera
@@ -187,6 +228,12 @@ final class NotchLightsController {
         // Sin canción reproduciéndose: el notch lleva el clima
         // (icono a la izquierda, temperatura a la derecha).
         let stripOn = !pillOn && !panelOpen && !toastShowing
+        // Solo en transición: `updateVisibility` se dispara en cada poll
+        // de música y un log por tick no se puede leer.
+        if lastStripShown != stripOn {
+            lastStripShown = stripOn
+            fputs("NOTCH-LIGHTS tira=\(stripOn ? "on" : "off") song=\(hasSong) panel=\(panelOpen) toast=\(toastShowing)\n", stderr)
+        }
         // La tira primero y la píldora después: si se cruzan en un
         // fundido, la píldora queda encima.
         fade(weatherPanels, show: stripOn)
@@ -238,7 +285,7 @@ final class NotchLightsController {
         return (hasSong ? panels : weatherPanels).map { $0.frame }
     }
 
-    private func makePanel(frame: NSRect, onTap: @escaping () -> Void) -> NSPanel {
+    private func makePanel(frame: NSRect, height: CGFloat, onTap: @escaping () -> Void) -> NSPanel {
         let p = NSPanel(
             contentRect: frame,
             styleMask: [.borderless, .nonactivatingPanel],
@@ -253,12 +300,12 @@ final class NotchLightsController {
         p.hidesOnDeactivate = false
         p.alphaValue = 0
         p.ignoresMouseEvents = false
-        p.contentView = FirstMouseHostingView(rootView: NotchLightsView(onTap: onTap))
+        p.contentView = FirstMouseHostingView(rootView: NotchLightsView(height: height, onTap: onTap))
         return p
     }
 
     /// Ventana de clima: mismo rectángulo que el notch, solo lectura.
-    private func makeStripPanel(frame: NSRect) -> NSPanel {
+    private func makeStripPanel(frame: NSRect, height: CGFloat) -> NSPanel {
         let p = NSPanel(
             contentRect: frame,
             styleMask: [.borderless, .nonactivatingPanel],
@@ -274,7 +321,7 @@ final class NotchLightsController {
         p.alphaValue = 0
         // Solo lectura: no intercepta clics de la barra de menús.
         p.ignoresMouseEvents = true
-        p.contentView = NSHostingView(rootView: NotchWeatherStripView())
+        p.contentView = NSHostingView(rootView: NotchWeatherStripView(height: height))
         return p
     }
 }
@@ -289,6 +336,9 @@ struct NotchWeatherStripView: View {
     /// Para re-renderizar al cambiar ºC/ºF en Ajustes (fmtTemp lee
     /// NotchSettings.shared).
     @ObservedObject private var settings = NotchSettings.shared
+    /// Alto de la tira: el del notch físico (37,5 pt) para que no
+    /// sobresalga por debajo del corte de Apple.
+    var height: CGFloat = 40
 
     var body: some View {
         HStack(spacing: 8) {
@@ -314,8 +364,9 @@ struct NotchWeatherStripView: View {
                     .foregroundStyle(.white)
             }
         }
+        .onAppear { fputs("NOTCH-STRIP montada temp=\(String(describing: w.temp))\n", stderr) }
         .padding(.horizontal, 10)
-        .frame(width: 300, height: 40)
+        .frame(width: 300, height: height)
         .background(stripGlass)
         .liquidGlass(NotchSettings.shared.liquidGlass, radius: 16, topFlat: true)
         // Sin datos aún: invisible (el fundido del panel ya lo oculta).
@@ -323,27 +374,23 @@ struct NotchWeatherStripView: View {
         .animation(.easeInOut(duration: 0.35), value: w.temp == nil)
     }
 
-    /// Mismo material que la píldora: negro puro, pegada arriba,
-    /// abajo redonda, con un filo azul del color del parte.
+    /// Sin fondo en Liquid Glass (vidrio real de Apple); negro puro
+    /// en modo normal. Sin filo de color cuando solo hay clima.
+    @ViewBuilder
     private var stripGlass: some View {
         let shape = UnevenRoundedRectangle(
             cornerRadii: .init(topLeading: 0, bottomLeading: 16, bottomTrailing: 16, topTrailing: 0),
             style: .continuous
         )
-        let bottomFade = LinearGradient(
-            stops: [
-                .init(color: .clear, location: 0),
-                .init(color: .black, location: 0.45),
-                .init(color: .black, location: 1),
-            ],
-            startPoint: .top,
-            endPoint: .bottom
-        )
-        return shape.fill(Color.black)
-            .overlay(
-                shape.stroke(Color(hex: "4C8FD8").opacity(0.6), lineWidth: 1)
-                    .mask(bottomFade)
-            )
+        if settings.liquidGlass {
+            if #available(macOS 26.0, *) {
+                shape.fill(Color.clear)
+            } else {
+                shape.fill(.ultraThinMaterial)
+            }
+        } else {
+            shape.fill(Color.black)
+        }
     }
 }
 #endif

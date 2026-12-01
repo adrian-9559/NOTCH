@@ -33,7 +33,8 @@ Mac (stats+música), Notas (quick-note+historial), ⚙ (auto-send, Obsidian).
 
 ## Documentación
 
-- [Guía de usuario](docs/USER_GUIDE.md): instalación, notch, office, shelf, minis, privacidad.
+- [**Manual de instalación**](docs/INSTALL.md): las dos formas (zip notarizado o build local), permisos, actualizar y desinstalar.
+- [Guía de usuario](docs/USER_GUIDE.md): notch, office, shelf, minis, privacidad.
 - [Guía de desarrollo](docs/DEVELOPER.md): arquitectura, tests y **modelo de ramas** (`develop`, `feature/*`, `fix/*`).
 
 ## Build

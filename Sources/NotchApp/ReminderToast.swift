@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+import Combine
 import NotchCore
 import SwiftUI
 import UserNotifications
@@ -19,19 +20,7 @@ struct ReminderToastView: View {
     var onTap: () -> Void = {}
 
     var body: some View {
-        GeometryReader { geo in
-            ZStack(alignment: .top) {
-                if state.visible {
-                    Button(action: onTap) {
-                        pill
-                    }
-                    .buttonStyle(.plain)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-                }
-            }
-            .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
-        }
-        .animation(.snappy(duration: 0.35), value: state.visible)
+        ToastShell(visible: state.visible, onTap: onTap) { pill }
     }
 
     private var pill: some View {
@@ -74,21 +63,9 @@ struct ReminderToastView: View {
         .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
+    /// Vidrio de la píldora, lavado con el acento de la app.
     private var toastGlass: some View {
-        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
-        let accent = NotchSettings.shared.accent
-        return ZStack {
-            shape.fill(.ultraThinMaterial)
-            shape.fill(Color.black.opacity(0.55))
-            shape.fill(
-                LinearGradient(
-                    colors: [accent.opacity(0.32), accent.opacity(0.08)],
-                    startPoint: .top, endPoint: .bottom
-                )
-            )
-        }
-        .overlay(shape.stroke(Color.white.opacity(0.1), lineWidth: 1))
-        .shadow(radius: 16)
+        ToastGlass(tint: NotchSettings.shared.accent)
     }
 }
 
@@ -102,6 +79,8 @@ final class ReminderToastState: ObservableObject {
     private var gen = 0
 
     func announce(title: String, subtitle: String) {
+        // Modo examen: sin píldora (queda registrada para revisarla al salir).
+        guard !ExamMode.shared.shouldMute(title) else { return }
         gen += 1
         let g = gen
         hideWork?.cancel()
@@ -128,19 +107,28 @@ final class ReminderToastState: ObservableObject {
 final class ReminderToastController {
     let state = ReminderToastState()
     private var panels: [NSPanel] = []
+    private var cancellables = Set<AnyCancellable>()
     var isPanelVisible: (() -> Bool)?
     var onTap: (() -> Void)?
     func rebuild(notches: [ScreenNotch]) {
-        panels.forEach { $0.orderOut(nil) }
-        panels = []
-        for entry in notches where entry.layout.hasNotch {
-            let n = entry.layout.notchRect
-            let w: CGFloat = 340, h: CGFloat = 64
-            let frame = NSRect(x: n.midX - w / 2, y: n.minY - h - 10, width: w, height: h)
-            fputs("NOTCH-REMINDERTOAST frame=\(frame)\n", stderr)
-            panels.append(makePanel(frame: frame))
+        // Solo intercepta el clic con la píldora visible (lo sincroniza
+        // el sink con state.$visible); oculto deja pasar los clics.
+        rebuildToastPanels(&panels, notches: notches, tag: "REMINDERTOAST") { frame in
+            let p = makeToastPanel(frame: frame)
+            p.contentView = FirstMouseHostingView(rootView: ReminderToastView(state: state) { [weak self] in
+                self?.onTap?()
+            })
+            return p
         }
-        panels.forEach { $0.orderFrontRegardless() }
+        // Ventana invisible (aviso oculto): que deje pasar los clics
+        // de lo de debajo; solo intercepta con la píldora visible.
+        cancellables.removeAll()
+        state.$visible
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] visible in
+                self?.panels.forEach { $0.ignoresMouseEvents = !visible }
+            }
+            .store(in: &cancellables)
     }
 
     func show(title: String, subtitle: String) {
@@ -149,26 +137,6 @@ final class ReminderToastController {
     }
 
     func hide() { state.hideNow() }
-
-    private func makePanel(frame: NSRect) -> NSPanel {
-        let p = NSPanel(
-            contentRect: frame,
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
-        )
-        p.isOpaque = false
-        p.backgroundColor = .clear
-        p.hasShadow = false
-        p.level = .screenSaver
-        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
-        p.hidesOnDeactivate = false
-        p.ignoresMouseEvents = false
-        p.contentView = FirstMouseHostingView(rootView: ReminderToastView(state: state) { [weak self] in
-            self?.onTap?()
-        })
-        return p
-    }
 }
 
 // MARK: - Planificador (cada 30 s) + sistema
@@ -183,8 +151,10 @@ final class ReminderScheduler {
         DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
             self?.tick(tasks: tasks, fire: fire)
         }
-        timer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { _ in
-            self.tick(tasks: tasks, fire: fire)
+        timer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+            // `[weak self]`: sin esto el timer retiene al scheduler y
+            // este al timer, y `stop()` ya no podría librarse nunca.
+            self?.tick(tasks: tasks, fire: fire)
         }
     }
 

@@ -30,6 +30,13 @@ final class MsgSniffer {
     /// (app, tinte, icono, texto)
     var onMessage: ((String, String, String, String) -> Void)?
 
+    /// El Centro de notificaciones pinta los banners modernos: desde
+    /// macOS reciente las apps YA NO crean ventana propia al llegar un
+    /// mensaje, así que el observer sobre la app no se entera. Se
+    /// observa también ahí y la app se identifica por el nombre que
+    /// aparece en el banner.
+    private static let systemBundle = "com.apple.notificationcenterui"
+
     private var observers: [pid_t: AXObserver] = [:]
     private var attached = Set<pid_t>()
     private var seen = Set<String>()
@@ -52,6 +59,7 @@ final class MsgSniffer {
         guard !started else { return }
         started = true
         for t in targets { attachIfRunning(t) }
+        attachSystemIfRunning()
         NSWorkspace.shared.notificationCenter.addObserver(
             self, selector: #selector(appLaunched(_:)),
             name: NSWorkspace.didLaunchApplicationNotification, object: nil)
@@ -76,6 +84,7 @@ final class MsgSniffer {
         for t in targets where app.bundleIdentifier == t.bundle {
             attachIfRunning(t)
         }
+        if app.bundleIdentifier == Self.systemBundle { attachSystemIfRunning() }
     }
 
     @objc private func appTerminated(_ note: Notification) {
@@ -85,10 +94,16 @@ final class MsgSniffer {
 
     private func attachIfRunning(_ t: Target) {
         guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: t.bundle).first else { return }
-        attach(pid: app.processIdentifier, target: t)
+        attach(pid: app.processIdentifier, name: t.name)
     }
 
-    private func attach(pid: pid_t, target: Target) {
+    /// Observa el Centro de notificaciones (si ya corre o cuando arranque).
+    private func attachSystemIfRunning() {
+        guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: Self.systemBundle).first else { return }
+        attach(pid: app.processIdentifier, name: "Centro de notificaciones")
+    }
+
+    private func attach(pid: pid_t, name: String) {
         guard !attached.contains(pid) else { return }
         var observer: AXObserver?
         let refcon = Unmanaged.passUnretained(self).toOpaque()
@@ -111,7 +126,7 @@ final class MsgSniffer {
         CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(obs), .commonModes)
         observers[pid] = obs
         attached.insert(pid)
-        fputs("NOTCH-SNIFF adjunto \(target.name) pid=\(pid)\n", stderr)
+        fputs("NOTCH-SNIFF adjunto \(name) pid=\(pid)\n", stderr)
     }
 
     private func detach(pid: pid_t) {
@@ -133,16 +148,32 @@ final class MsgSniffer {
                 var sizeVal: CFTypeRef?
                 AXUIElementCopyAttributeValue(w, kAXSizeAttribute as CFString, &sizeVal)
                 var size = CGSize.zero
-                if let sizeVal { AXValueGetValue(sizeVal as! AXValue, .cgSize, &size) }
+                // AXValue es un tipo CoreFoundation: `as?` siempre
+                // tiene éxito, así que se comprueba el tipo real.
+                // Si no lo es, `size` queda a cero y el guard de
+                // abajo descarta la ventana (antes era `as!` y podía
+                // tumbar la app).
+                if let v = sizeVal, CFGetTypeID(v) == AXValueGetTypeID() {
+                    AXValueGetValue((v as! AXValue), .cgSize, &size)
+                }
                 // Banner: ancho moderado y bajo. La ventana principal
                 // (mucho mayor) y los diálogos anchos se descartan.
                 guard size.width > 180, size.width < 560, size.height > 30, size.height < 170 else { continue }
                 let texts = Self.texts(of: w)
                 guard !texts.isEmpty else { continue }
-                let joined = texts.joined(separator: " · ")
+                // 1) la ventana pertenece a la app observada, o
+                // 2) es el banner del Centro de notificaciones y la
+                //    app se reconoce por el nombre en el texto.
+                let direct = self.target(for: element)
+                guard let target = direct ?? self.targetByText(texts) else { continue }
+                // En el banner del sistema el nombre de la app forma
+                // parte del texto: se quita para no duplicarlo.
+                let body = direct == nil
+                    ? texts.filter { $0.caseInsensitiveCompare(target.name) != .orderedSame }
+                    : texts
+                let joined = (body.isEmpty ? texts : body).joined(separator: " · ")
                 guard !seen.contains(joined) else { continue }
                 seen.insert(joined)
-                guard let target = self.target(for: element) else { continue }
                 fputs("NOTCH-SNIFF banner \(target.name): \(joined.prefix(160))\n", stderr)
                 DispatchQueue.main.async {
                     self.onMessage?(target.name, target.tint, target.icon, joined)
@@ -158,6 +189,18 @@ final class MsgSniffer {
         guard let app = NSRunningApplication(processIdentifier: pid),
               let bundle = app.bundleIdentifier else { return nil }
         return targets.first { $0.bundle == bundle }
+    }
+
+    /// App por el NOMBRE que aparece en el banner. Es lo único que
+    /// ofrece el Centro de notificaciones: ahí no está el bundle de la
+    /// app que envía. Se exige igualdad exacta (sin contener) para no
+    /// colar un aviso de otra app cuyo texto mencione «WhatsApp».
+    private func targetByText(_ texts: [String]) -> Target? {
+        for t in targets
+        where texts.contains(where: { $0.caseInsensitiveCompare(t.name) == .orderedSame }) {
+            return t
+        }
+        return nil
     }
 
     private static func texts(of element: AXUIElement) -> [String] {

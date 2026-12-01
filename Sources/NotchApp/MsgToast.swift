@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+import Combine
 import SwiftUI
 
 /// Estado de la píldora de mensajes: app + texto, con ocultado
@@ -10,10 +11,14 @@ final class MsgToastState: ObservableObject {
     @Published var tint = "25D366"
     @Published var icon = "bubble.left.fill"
     @Published var text = ""
+    /// Notificación desplegada con el botón ⌄: texto completo.
+    @Published var expanded = false
     private var hideWork: DispatchWorkItem?
     private var gen = 0
 
     func announce(app: String, tint: String, icon: String, text: String) {
+        // Modo examen: sin píldora (queda registrada para revisarla al salir).
+        guard !ExamMode.shared.shouldMute("\(app): \(text)") else { return }
         gen += 1
         let g = gen
         hideWork?.cancel()
@@ -21,7 +26,9 @@ final class MsgToastState: ObservableObject {
         self.tint = tint
         self.icon = icon
         self.text = text
+        expanded = false
         visible = true
+        fputs("NOTCH-MSG \(app): \(text.prefix(80))\n", stderr)
         let secs = NotchSettings.shared.agentToastSeconds
         let w = DispatchWorkItem { [weak self] in
             guard let self, self.gen == g else { return }
@@ -31,10 +38,27 @@ final class MsgToastState: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + secs, execute: w)
     }
 
+    /// Al desplegar se da tiempo a leer: se reprograma el ocultado.
+    /// Al plegar se mantiene lo que haya (la píldora ya se irá sola).
+    func setExpanded(_ e: Bool) {
+        expanded = e
+        guard e, visible else { return }
+        gen += 1
+        let g = gen
+        hideWork?.cancel()
+        let w = DispatchWorkItem { [weak self] in
+            guard let self, self.gen == g else { return }
+            withAnimation(.snappy(duration: 0.35)) { self.visible = false }
+        }
+        hideWork = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10, execute: w)
+    }
+
     func hideNow() {
         gen += 1
         hideWork?.cancel()
         visible = false
+        expanded = false
     }
 }
 
@@ -42,6 +66,7 @@ final class MsgToastState: ObservableObject {
 final class MsgToastController {
     let state = MsgToastState()
     private var panels: [NSPanel] = []
+    private var cancellables = Set<AnyCancellable>()
     var isPanelVisible: (() -> Bool)?
     var isBlocked: (() -> Bool)?
     private var retryGen = 0
@@ -74,38 +99,32 @@ final class MsgToastController {
     }
 
     func rebuild(notches: [ScreenNotch]) {
-        panels.forEach { $0.orderOut(nil) }
-        panels = []
-        for entry in notches where entry.layout.hasNotch {
-            let n = entry.layout.notchRect
-            let w: CGFloat = 340, h: CGFloat = 64
-            let frame = NSRect(x: n.midX - w / 2, y: n.minY - h - 10, width: w, height: h)
-            fputs("NOTCH-MSGTOAST frame=\(frame)\n", stderr)
-            panels.append(makePanel(frame: frame))
+        // Ojo: antes este panel nacía con `alphaValue = 0` y nadie lo
+        // subía, así que la píldora de mensajes nunca se veía. La
+        // fábrica lo deja en 1 y la vista ya oculta su contenido.
+        //
+        // Altura extra (340×150 en vez de 340×64): la píldora puede
+        // desplegar la notificación completa. Al colapsar solo se usa
+        // la banda de arriba; el resto queda transparente.
+        rebuildToastPanels(&panels, notches: notches, tag: "MSGTOAST",
+                           size: NSSize(width: 340, height: 150)) { frame in
+            let p = makeToastPanel(frame: frame)
+            p.contentView = NSHostingView(rootView: MsgToastView(state: state))
+            return p
         }
-        panels.forEach { $0.orderFrontRegardless() }
+        // El botón de desplegar necesita clics: la fábrica deja la
+        // ventana click-through, así que solo se activa mientras la
+        // píldora está en pantalla (mismo criterio que espera/aviso).
+        cancellables.removeAll()
+        state.$visible
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] visible in
+                self?.panels.forEach { $0.ignoresMouseEvents = !visible }
+            }
+            .store(in: &cancellables)
     }
 
     func hide() { state.hideNow() }
-
-    private func makePanel(frame: NSRect) -> NSPanel {
-        let p = NSPanel(
-            contentRect: frame,
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
-        )
-        p.isOpaque = false
-        p.backgroundColor = .clear
-        p.hasShadow = false
-        p.level = .screenSaver
-        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
-        p.hidesOnDeactivate = false
-        p.alphaValue = 0
-        p.ignoresMouseEvents = true
-        p.contentView = NSHostingView(rootView: MsgToastView(state: state))
-        return p
-    }
 }
 
 /// Píldora de mensajes: mismo material que el resto de avisos (vidrio
@@ -114,21 +133,12 @@ struct MsgToastView: View {
     @ObservedObject var state: MsgToastState
 
     var body: some View {
-        GeometryReader { geo in
-            ZStack(alignment: .top) {
-                if state.visible {
-                    pill
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                }
-            }
-            .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
-        }
-        .animation(.snappy(duration: 0.35), value: state.visible)
+        ToastShell(visible: state.visible) { pill }
     }
 
     private var pill: some View {
         let tint = Color(hex: state.tint)
-        return HStack(spacing: 10) {
+        return HStack(alignment: .top, spacing: 10) {
             ZStack {
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .fill(tint.opacity(0.22))
@@ -141,24 +151,56 @@ struct MsgToastView: View {
                 Text(state.app)
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.white)
-                Text(state.text)
-                    .font(.caption2)
-                    .foregroundStyle(Color.white.opacity(0.7))
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
+                // Plegado: dos líneas como siempre. Desplegado: la
+                // notificación entera, con scroll para los mensajes
+                // largos (no se corta nada).
+                if state.expanded {
+                    ScrollView {
+                        Text(state.text)
+                            .font(.caption2)
+                            .foregroundStyle(Color.white.opacity(0.7))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(height: 88)
+                } else {
+                    Text(state.text)
+                        .font(.caption2)
+                        .foregroundStyle(Color.white.opacity(0.7))
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
-            Spacer(minLength: 0)
+            Spacer(minLength: 4)
+            // Desplegar/plegar la notificación completa.
+            Button {
+                state.setExpanded(!state.expanded)
+            } label: {
+                Image(systemName: state.expanded ? "chevron.up" : "chevron.down")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(Color.white.opacity(0.65))
+                    .frame(width: 20, height: 20)
+                    .background(Circle().fill(Color.white.opacity(0.10)))
+            }
+            .buttonStyle(.plain)
+            .help(tr("msg.expand"))
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            // Liquid Glass: vidrio REAL de Apple (como el panel);
+            // sin él, el material fino de siempre.
+            if NotchSettings.shared.liquidGlass {
+                AppleGlassBase(radius: 14)
+            } else {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(.ultraThinMaterial)
+            }
+        }
         .background(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(.ultraThinMaterial)
-        )
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color.black.opacity(0.55))
+                .fill(Color.black.opacity(NotchSettings.shared.liquidGlass ? 0.45 : 0.55))
                 .overlay(
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
                         .fill(tint.opacity(0.16))

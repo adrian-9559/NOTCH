@@ -210,7 +210,7 @@ struct SettingsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("ajustes").font(.caption).foregroundStyle(.secondary)
+            Text("Ajustes").font(.caption).foregroundStyle(.secondary)
             Toggle("Abrir al pasar el ratón por el notch", isOn: $hoverOpen)
                 .font(.callout)
                 .toggleStyle(NotchToggleStyle(mini: true))

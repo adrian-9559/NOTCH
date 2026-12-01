@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+import Combine
 import NotchCore
 import SwiftUI
 
@@ -15,19 +16,7 @@ struct WaitingToastView: View {
     var onTap: () -> Void = {}
 
     var body: some View {
-        GeometryReader { geo in
-            ZStack(alignment: .top) {
-                if state.visible {
-                    Button(action: onTap) {
-                        pill
-                    }
-                    .buttonStyle(.plain)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-                }
-            }
-            .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
-        }
-        .animation(.snappy(duration: 0.35), value: state.visible)
+        ToastShell(visible: state.visible, onTap: onTap) { pill }
     }
 
     private var pill: some View {
@@ -72,23 +61,10 @@ struct WaitingToastView: View {
         .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
+    /// Vidrio de la píldora, lavado con el color del agente que
+    /// pregunta.
     private var toastGlass: some View {
-        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
-        return ZStack {
-            shape.fill(.ultraThinMaterial)
-            shape.fill(Color.black.opacity(0.55))
-            // Lavado con el color del agente que pregunta.
-            if let hex = state.colorHex {
-                shape.fill(
-                    LinearGradient(
-                        colors: [Color(hex: hex).opacity(0.32), Color(hex: hex).opacity(0.08)],
-                        startPoint: .top, endPoint: .bottom
-                    )
-                )
-            }
-        }
-        .overlay(shape.stroke(Color.white.opacity(0.1), lineWidth: 1))
-        .shadow(radius: 16)
+        ToastGlass(tint: state.colorHex.map { Color(hex: $0) })
     }
 }
 
@@ -106,6 +82,8 @@ final class WaitingToastState: ObservableObject {
 
     /// Muestra el aviso (reinicia si ya había uno).
     func announce(title: String, subtitle: String, colorHex: String?) {
+        // Modo examen: sin píldora (queda registrada para revisarla al salir).
+        guard !ExamMode.shared.shouldMute(title) else { return }
         gen += 1
         let g = gen
         hideWork?.cancel()
@@ -136,6 +114,7 @@ final class WaitingToastState: ObservableObject {
 final class WaitingToastController {
     let state = WaitingToastState()
     private var panels: [NSPanel] = []
+    private var cancellables = Set<AnyCancellable>()
     /// Para no pisar el panel principal cuando está abierto.
     var isPanelVisible: (() -> Bool)?
     /// Al pulsar la píldora: la quita y abre el panel (lo pone NotchUI).
@@ -144,16 +123,25 @@ final class WaitingToastController {
     var isBlocked: (() -> Bool)?
 
     func rebuild(notches: [ScreenNotch]) {
-        panels.forEach { $0.orderOut(nil) }
-        panels = []
-        for entry in notches where entry.layout.hasNotch {
-            let n = entry.layout.notchRect
-            let w: CGFloat = 340, h: CGFloat = 64
-            let frame = NSRect(x: n.midX - w / 2, y: n.minY - h - 10, width: w, height: h)
-            fputs("NOTCH-WAITTOAST frame=\(frame)\n", stderr)
-            panels.append(makePanel(frame: frame))
+        // Al revés que los otros avisos: acepta el clic para responder.
+        // Solo mientras la píldora está visible (lo sincroniza el sink).
+        rebuildToastPanels(&panels, notches: notches, tag: "WAITTOAST") { frame in
+            let p = makeToastPanel(frame: frame)
+            p.contentView = FirstMouseHostingView(rootView: WaitingToastView(state: state) { [weak self] in
+                self?.onTap?()
+            })
+            return p
         }
-        panels.forEach { $0.orderFrontRegardless() }
+        // La ventana invisible (aviso oculto) no debe comerse los
+        // clics de lo que hay debajo del notch: solo acepta ratón
+        // mientras la píldora está en pantalla.
+        cancellables.removeAll()
+        state.$visible
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] visible in
+                self?.panels.forEach { $0.ignoresMouseEvents = !visible }
+            }
+            .store(in: &cancellables)
     }
 
     func show(session: AgentSession) {
@@ -169,26 +157,5 @@ final class WaitingToastController {
     }
 
     func hide() { state.hideNow() }
-
-    private func makePanel(frame: NSRect) -> NSPanel {
-        let p = NSPanel(
-            contentRect: frame,
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
-        )
-        p.isOpaque = false
-        p.backgroundColor = .clear
-        p.hasShadow = false
-        p.level = .screenSaver
-        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
-        p.hidesOnDeactivate = false
-        // Al revés que los otros avisos: acepta el clic para responder.
-        p.ignoresMouseEvents = false
-        p.contentView = FirstMouseHostingView(rootView: WaitingToastView(state: state) { [weak self] in
-            self?.onTap?()
-        })
-        return p
-    }
 }
 #endif

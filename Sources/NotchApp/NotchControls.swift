@@ -147,21 +147,27 @@ struct NotchSegments<V: Hashable>: View {
     /// ForEach genérico («unable to type-check in reasonable time»).
     private func segment(_ value: V, _ label: String) -> some View {
         let sel = selection == value
-        return Button(label) {
+        return Button {
             withAnimation(.snappy(duration: 0.18)) { selection = value }
+        } label: {
+            // TODO: padding y fondo van DENTRO del label. Si van por
+            // fuera, el área clicable se queda en el texto y hay que
+            // darle al nombre en vez de al recuadro entero.
+            Text(label)
+                .font(.system(size: 11, weight: sel ? .semibold : .regular))
+                .foregroundStyle(sel ? color : Color.white.opacity(0.6))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .frame(maxWidth: fill ? .infinity : nil)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(sel ? color.opacity(0.2) : Color.clear)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .stroke(sel ? color.opacity(0.45) : Color.clear, lineWidth: 1)
+                )
         }
-        .font(.system(size: 11, weight: sel ? .semibold : .regular))
-        .foregroundStyle(sel ? color : Color.white.opacity(0.6))
-        .padding(.horizontal, 10).padding(.vertical, 5)
-        .frame(maxWidth: fill ? .infinity : nil)
-        .background(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(sel ? color.opacity(0.2) : Color.clear)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .stroke(sel ? color.opacity(0.45) : Color.clear, lineWidth: 1)
-        )
         .buttonStyle(.plain)
         .disabled(disabledAll)
     }

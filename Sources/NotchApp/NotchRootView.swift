@@ -33,6 +33,10 @@ struct NotchRootView: View {
     @ObservedObject private var music = NotchContext.shared.music
     /// Tareas abiertas (insignia en la navbar).
     @ObservedObject private var taskStore = NotchContext.shared.tasks
+    /// Modo examen (luna en la navbar mientras dura).
+    @ObservedObject private var exam = ExamMode.shared
+    /// Próxima entrega/examen (insignia de la navbar).
+    @ObservedObject private var deliveries = NotchContext.shared.deliveries
     var extraTabs: [(title: String, view: AnyView)] = []
     /// Ancho del notch físico: dibuja la pestaña negra que lo continúa.
     /// nil = Mac sin notch (sin pestaña).
@@ -56,7 +60,12 @@ struct NotchRootView: View {
     /// Contenido entre estos límites: nada queda cortado por abajo y lo
     /// sobrado (historial largo) sigue con scroll.
     private let minContentHeight: CGFloat = 84
-    private let maxContentHeight: CGFloat = 360
+    /// Altura máxima del contenido: la elige el usuario en Ajustes →
+    /// Comportamiento (por encima, el contenido hace scroll).
+    private var maxContentHeight: CGFloat { CGFloat(settings.panelMaxHeight) }
+    /// Último log de posición de píldora (evita repetirlo en cada
+    /// redibujo del panel).
+    private static var lastNavLog = ""
 
     /// Pestañas visibles, en el orden configurado en Ajustes.
     private var visibleTabs: [(title: String, view: AnyView)] {
@@ -71,21 +80,21 @@ struct NotchRootView: View {
     /// Píldora de navbar con bocadillo propio al pasar el ratón (A):
     /// el tooltip nativo no sale con el panel sin activar.
     @ViewBuilder
-    private func navCell(_ i: Int, tabs: [(title: String, view: AnyView)], sel: Int) -> some View {
-        let tabId = NotchTab(rawValue: tabs[i].title)
+    private func navCell(_ tab: (title: String, view: AnyView), selected: Bool) -> some View {
+        let tabId = NotchTab(rawValue: tab.title)
         NavButton(
-            title: tabId?.title ?? tabs[i].title,
+            title: tabId?.title ?? tab.title,
             icon: tabId?.icon ?? "gearshape",
-            selected: i == sel
+            selected: selected
         ) {
             withAnimation(.snappy(duration: 0.22)) {
-                selectedTitle = tabs[i].title
-                fputs("NOTCH-TAB → \(tabs[i].title)\n", stderr)
+                selectedTitle = tab.title
+                fputs("NOTCH-TAB → \(tab.title)\n", stderr)
             }
         }
         .overlay(alignment: .bottom) {
-            if navHover.tab == tabs[i].title {
-                NavBubble(text: tabId?.title ?? tabs[i].title)
+            if navHover.tab == tab.title {
+                NavBubble(text: tabId?.title ?? tab.title)
             }
         }
         // Frame para el hover por polling (las tracking areas no llegan).
@@ -94,10 +103,162 @@ struct NotchRootView: View {
             GeometryReader { geo in
                 Color.clear.preference(
                     key: NavFramesKey.self,
-                    value: [tabs[i].title: geo.frame(in: .global)]
+                    value: [tab.title: geo.frame(in: .global)]
                 )
             }
         )
+    }
+
+    /// Reparte las pestañas alrededor del notch: las `cap.left`
+    /// primeras a la izquierda, las `cap.right` siguientes a la
+    /// derecha y el resto en el menú «⋯».
+    ///
+    /// Si la pestaña activa queda fuera, ocupa el último hueco: si no,
+    /// su contenido se vería con ninguna píldora marcada.
+    private func splitTabs(
+        _ tabs: [(title: String, view: AnyView)],
+        cap: (left: Int, right: Int)
+    ) -> (left: [(title: String, view: AnyView)],
+          right: [(title: String, view: AnyView)],
+          overflow: [(title: String, view: AnyView)]) {
+        let shown = min(tabs.count, max(1, cap.left) + max(1, cap.right))
+        var visible = Array(tabs.prefix(shown))
+        var overflow = Array(tabs.dropFirst(shown))
+        if !visible.isEmpty,
+           !visible.contains(where: { $0.title == selectedTitle }),
+           let i = overflow.firstIndex(where: { $0.title == selectedTitle }) {
+            let displaced = visible.removeLast()
+            visible.append(overflow.remove(at: i))
+            overflow.insert(displaced, at: 0)
+        }
+        let leftCount = min(max(1, cap.left), visible.count)
+        return (Array(visible.prefix(leftCount)),
+                Array(visible.dropFirst(leftCount)),
+                overflow)
+    }
+
+    /// Menú «⋯» con las pestañas que no caben + acceso a Ajustes:
+    /// ninguna queda inalcanzable sin pasar por Ajustes.
+    @ViewBuilder
+    private func overflowMenu(_ items: [(title: String, view: AnyView)]) -> some View {
+        Menu {
+            ForEach(items, id: \.title) { tab in
+                let tabId = NotchTab(rawValue: tab.title)
+                Button {
+                    withAnimation(.snappy(duration: 0.22)) {
+                        selectedTitle = tab.title
+                        fputs("NOTCH-TAB → \(tab.title) (⋯)\n", stderr)
+                    }
+                } label: {
+                    if selectedTitle == tab.title {
+                        Label(tabId?.title ?? tab.title, systemImage: "checkmark")
+                    } else {
+                        Text(tabId?.title ?? tab.title)
+                    }
+                }
+            }
+            Divider()
+            Button {
+                SettingsWindowController.shared.show()
+            } label: {
+                Label(tr("set.title"), systemImage: "gearshape")
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 10, weight: .bold))
+                .frame(width: 26, height: 20)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        // La píldora va FUERA del menú: `menuStyle(.borderlessButton)`
+        // descarta el background puesto dentro del label, y el botón
+        // se quedaba sin fondo (a diferencia del resto de píldoras).
+        .padding(2)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color.white.opacity(0.10))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(Color.white.opacity(0.10), lineWidth: 1)
+        )
+        .help(tr("nav.more"))
+    }
+
+    /// Insignia de tareas: icono + contador (neutra al idioma, para
+    /// que el ancho reservado en `NavLayout.badgeWidth` sirva en es,
+    /// en, fr y de por igual).
+    private var taskBadge: some View {
+        HStack(spacing: 3) {
+            Image(systemName: "checklist")
+                .font(.system(size: 9, weight: .bold))
+            Text("\(taskStore.openCount)")
+                .font(.system(size: 11, weight: .semibold))
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+        }
+        .foregroundStyle(settings.accent)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3)
+        .background(Capsule().fill(settings.accent.opacity(0.15)))
+    }
+
+    /// Aviso de que el modo examen está activo, visible desde
+    /// cualquier pestaña. Ocupa el mismo hueco que la insignia de
+    /// tareas (ya reservado), así que no cambia el tope.
+    private var examIndicator: some View {
+        Image(systemName: "moon.fill")
+            .font(.system(size: 9, weight: .bold))
+            .foregroundStyle(Color(hex: "E0574B"))
+            .frame(maxWidth: .infinity)
+            .frame(height: NavLayout.pillHeight)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color(hex: "E0574B").opacity(0.20))
+            )
+            .help(tr("focus.examOn"))
+    }
+
+    /// Próxima entrega/examen: icono (📦 entrega / ✏️ examen) y cuenta
+    /// atrás. El hueco es de 40 pt, así que solo va el número; el
+    /// título completo aparece en el bocadillo.
+    private var deliveryBadge: some View {
+        HStack(spacing: 3) {
+            Image(systemName: deliveries.badgeIcon)
+                .font(.system(size: 9, weight: .bold))
+            Text(deliveries.badgeCountdown)
+                .font(.system(size: 10, weight: .semibold))
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+        }
+        .foregroundStyle(Color(hex: "E0574B"))
+        .padding(.horizontal, 4)
+        .frame(maxWidth: .infinity)
+        .frame(height: NavLayout.pillHeight)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color(hex: "E0574B").opacity(0.18))
+        )
+        .help(deliveries.detail)
+    }
+
+    /// Registro la posición real de cada píldora (coords de pantalla)
+    /// para comprobar sin capturas que ninguna cae bajo el notch.
+    /// Solo cuando cambia el conjunto: el panel se redibuja a menudo.
+    private func logNavFrames(_ frames: [String: CGRect]) {
+        guard let any = frames.values.first else { return }
+        let box = frames.values.reduce(any) { $0.union($1) }
+        let xs = frames
+            .map { "\($0.key)=\(Int($0.value.minX))..\(Int($0.value.maxX))" }
+            .sorted()
+            .joined(separator: " ")
+        let key = "box=\(Int(box.minX))..\(Int(box.maxX)),y=\(Int(box.minY))..\(Int(box.maxY))"
+        guard key != NotchRootView.lastNavLog else { return }
+        NotchRootView.lastNavLog = key
+        fputs("NOTCH-NAV \(key) n=\(frames.count) \(xs)\n", stderr)
     }
 
     var body: some View {
@@ -122,44 +283,89 @@ struct NotchRootView: View {
                     // contenido debajo.
                     let sel = tabs.firstIndex { $0.title == selectedTitle } ?? 0
                     VStack(alignment: .leading, spacing: 0) {
-                        // Píldoras pequeñas: el notch físico tapa el centro, así
-                        // que las 6 primeras van a su izquierda y, si hay más
-                        // de 6, el resto pasa a su derecha.
-                        let split = min(6, tabs.count)
-                        HStack(spacing: 3) {
-                            ForEach(0..<split, id: \.self) { i in navCell(i, tabs: tabs, sel: sel) }
-                            // Un poco a la izquierda: aire respecto al notch.
-                            .offset(x: -8)
-                            Spacer(minLength: 0)
-                            if split < tabs.count {
-                                ForEach(split..<tabs.count, id: \.self) { i in navCell(i, tabs: tabs, sel: sel) }
+                        // Reparto alrededor del notch: banda de exclusión
+                        // fija y centrada en vez de un Spacer flexible
+                        // (que empujaba las pestañas de la derecha por
+                        // debajo del notch físico). El tope sale del
+                        // ancho real: ver NavLayout.
+                        let side = NavLayout.sideWidth(notchWidth: notchWidth)
+                        let band = NavLayout.bandWidth(notchWidth: notchWidth)
+                        let cap = NavLayout.capacity(notchWidth: notchWidth)
+                        let parts = splitTabs(tabs, cap: cap)
+                        HStack(spacing: 0) {
+                            HStack(spacing: NavLayout.pillSpacing) {
+                                ForEach(parts.left, id: \.title) { t in
+                                    navCell(t, selected: t.title == selectedTitle)
+                                }
                             }
-                            if taskStore.openCount > 0 {
-                                Text("\(taskStore.openCount) \(tr("task.title").lowercased())")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(settings.accent)
-                                    .padding(.horizontal, 6).padding(.vertical, 2)
-                                    .background(Capsule().fill(settings.accent.opacity(0.15)))
+                            .frame(width: side, alignment: .leading)
+
+                            // El notch físico vive aquí: ni una píldora
+                            // puede entrar (0 si no hay notch).
+                            // `Spacer` y no `Color.clear`: este último
+                            // sin altura acotada se expande y la fila
+                            // crecía de golpe, haciendo el panel
+                            // superalto de forma aleatoria.
+                            Spacer(minLength: band)
+
+                            HStack(spacing: NavLayout.pillSpacing) {
+                                // Hueco fijo (ancho reservado en
+                                // NavLayout.badgeWidth) al PRINCIPIO del
+                                // grupo, pegado al notch: así las
+                                // píldoras + ⋯ + engranaje quedan todos
+                                // juntos a la derecha. La fila no salta
+                                // al abrirse/cerrarse una tarea ni al
+                                // entrar/salir del modo examen.
+                                // Prioridad: examen > entrega > tareas
+                                // (una sola insignia, sin gastar ancho).
+                                Group {
+                                    if exam.active {
+                                        examIndicator
+                                    } else if deliveries.next != nil {
+                                        deliveryBadge
+                                    } else if taskStore.openCount > 0 {
+                                        taskBadge
+                                    } else {
+                                        // Altura FIJA: `Color.clear` sin
+                                        // restricción se expande y la fila
+                                        // crecía de golpe (204-264 pt en
+                                        // vez de 48), haciendo el panel
+                                        // superalto de forma aleatoria.
+                                        Color.clear.frame(height: NavLayout.pillHeight)
+                                    }
+                                }
+                                .frame(width: NavLayout.badgeWidth)
+                                ForEach(parts.right, id: \.title) { t in
+                                    navCell(t, selected: t.title == selectedTitle)
+                                }
+                                // Los tres puntos, pegados al engranaje:
+                                // agrupa lo que es «más» con lo que es
+                                // «ajustes» en vez de dejarlo suelto
+                                // entre las píldoras y la insignia.
+                                if !parts.overflow.isEmpty {
+                                    overflowMenu(parts.overflow)
+                                }
+                                Button {
+                                    SettingsWindowController.shared.show()
+                                } label: {
+                                    Image(systemName: "gearshape")
+                                        .font(.system(size: 11, weight: .medium))
+                                        .frame(width: 28, height: 19)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                                .fill(Color.white.opacity(0.10))
+                                        )
+                                        .padding(4)
+                                }
+                                .buttonStyle(.plain)
+                                .foregroundStyle(Color.white.opacity(0.72))
+                                .help(tr("set.title"))
                             }
-                            Button {
-                                SettingsWindowController.shared.show()
-                            } label: {
-                                Image(systemName: "gearshape")
-                                    .font(.system(size: 11, weight: .medium))
-                                    .frame(width: 28, height: 19)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                            .fill(Color.white.opacity(0.10))
-                                    )
-                                    .padding(4)
-                            }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(Color.white.opacity(0.72))
-                            .help(tr("set.title"))
+                            .frame(width: side, alignment: .trailing)
                         }
                         .padding(.top, 12)
                         .padding(.bottom, 9)
-                        .padding(.horizontal, 12)
+                        .padding(.horizontal, NavLayout.padding)
                         // El bocadillo de la pestaña cuelga hacia el
                         // contenido: sin zIndex el ScrollView (hermano
                         // posterior) se lo dibujaba POR ENCIMA y el
@@ -177,7 +383,9 @@ struct NotchRootView: View {
                         // con scroll. La medición es natural (el ScrollView
                         // propone altura infinita al contenido), así que no
                         // hay bucle con la altura mostrada.
-                        ScrollView {
+                        // Sin indicadores: sobre Liquid Glass la barra del
+                        // sistema parpadea y deja fantasmas al hacer scroll.
+                        ScrollView(.vertical, showsIndicators: false) {
                             tabs[sel].view
                                 .id(selectedTitle)
                                 .transition(.opacity.combined(with: .scale(scale: 0.985)))
@@ -192,9 +400,12 @@ struct NotchRootView: View {
                                 )
                         }
                         .frame(height: shownHeight)
-                        // Aviso sutil de que hay más contenido abajo.
+                        // Aviso sutil de que hay más contenido abajo. Solo
+                        // en modo normal: en Liquid Glass NO se pinta nada
+                        // por debajo (la mancha negra y el fundido del
+                        // contenido se ven raro sobre el vidrio).
                         .overlay(alignment: .bottom) {
-                            if contentHeight > shownHeight + 8 {
+                            if contentHeight > shownHeight + 8 && !settings.liquidGlass {
                                 LinearGradient(
                                     colors: [.clear, Color.black.opacity(0.5)],
                                     startPoint: .top, endPoint: .bottom
@@ -208,15 +419,16 @@ struct NotchRootView: View {
                         .padding(.bottom, 14)
                         .padding(.horizontal, 16)
                         .onPreferenceChange(ContentHeightKey.self) { h in
-                            fputs("NOTCH-H h=\(h) tab=\(selectedTitle)\n", stderr)
                             contentHeight = h
                             let clamped = min(max(h, minContentHeight), maxContentHeight)
-                            guard abs(clamped - targetHeight) > 0.5 else { return }
-                            targetHeight = clamped
-                            if !hasMeasured {
-                                hasMeasured = true
-                                shownHeight = clamped // primer ajuste: sin animar
+                            if abs(clamped - targetHeight) > 0.5 {
+                                targetHeight = clamped
+                                if !hasMeasured {
+                                    hasMeasured = true
+                                    shownHeight = clamped // primer ajuste: sin animar
+                                }
                             }
+                            fputs("NOTCH-H h=\(h) clamp=\(clamped) target=\(targetHeight) shown=\(shownHeight) tab=\(selectedTitle)\n", stderr)
                         }
                         // Interpola shownHeight → targetHeight a 60 fps: la
                         // ventana sigue cada frame y el filo superior queda
@@ -239,11 +451,14 @@ struct NotchRootView: View {
                     }
                 }
             }
-            .frame(width: 680)
+            .frame(width: NavLayout.panelWidth)
             .background(panelGlass)
         }
         .coordinateSpace(name: "notchPanel")
-        .onPreferenceChange(NavFramesKey.self) { NotchContext.shared.navHover.frames = $0 }
+        .onPreferenceChange(NavFramesKey.self) { frames in
+            NotchContext.shared.navHover.frames = frames
+            logNavFrames(frames)
+        }
         // La píldora "te necesita" abre el panel directamente en Agentes.
         .onReceive(NotificationCenter.default.publisher(for: .notchShowAgents)) { _ in
             withAnimation(.snappy(duration: 0.22)) {
@@ -266,6 +481,11 @@ struct NotchRootView: View {
         }
         // Como Lumio: vidrio oscuro siempre, de día y de noche.
         .environment(\.colorScheme, .dark)
+        // Sin anillo de foco alrededor del panel entero: al pinchar,
+        // macOS pone en foco la vista raíz y dibuja un borde cuadrado
+        // que rodea el notch. (Si echas de menos el anillo al navegar
+        // con el teclado, quita este modificador.)
+        .focusEffectDisabled()
     }
 
     /// Vidrio casi negro de Lumio con la opacidad elegida en Ajustes.
@@ -276,42 +496,47 @@ struct NotchRootView: View {
             style: .continuous
         )
         return ZStack {
-            // Modo Liquid Glass: vidrio REAL de Apple (macOS26+,
-            // refracta el escritorio de verdad; en14/15, material).
-            // Modo normal: el material de siempre.
+            // Modo Liquid Glass: UN SOLO vidrio (no doble). En macOS26+
+            // lo pone el modificador .glassEffect de abajo; en 14/15 lo
+            // pone AppleGlassBase (NSVisualEffectView). Poner los dos a la
+            // vez refracta dos veces y el scroll deja fantasmas.
             if settings.liquidGlass {
-                AppleGlassBase(radius: 18, topFlat: true)
+                if #available(macOS 26.0, *) {
+                    shape.fill(Color.clear)
+                } else {
+                    AppleGlassBase(radius: 18, topFlat: true)
+                }
             } else {
                 shape.fill(.ultraThinMaterial)
-            }
-            // Base de vidrio clara + negro A TODO CUBRE: detrás del
-            // panel hay barra de menús y notch (casi negros), así
-            // que con el degradado viejo (stop blanco arriba) el
-            // slider de opacidad apenas se notaba. La base da
-            // rango real: a0.55 el panel es vidrio claro y a0.95,
-            // sólido (el velo de Liquid Glass resta ~34 fijos, por
-            // eso la base tiene que ser generosa).
-            // MODO LIQUID GLASS: el negro afloja (×0.6) y la base
-            // clara casi desaparece → el vidrio queda TRANSLÚCIDO y
-            // se ve el material (blur del escritorio) moverse detrás.
-            shape.fill(Color.white.opacity(settings.liquidGlass ? 0.15 : 0.45))
-            shape.fill(Color.black.opacity(settings.liquidGlass
-                ? settings.panelOpacity * 0.6
-                : settings.panelOpacity))
-            // Sombra sutil hacia abajo (el +0.06 de antes).
-            shape.fill(
-                LinearGradient(
-                    colors: [.clear, Color.black.opacity(0.06)],
-                    startPoint: .top,
-                    endPoint: .bottom
+                // Base de vidrio clara + negro A TODO CUBRE: detrás del
+                // panel hay barra de menús y notch (casi negros), así
+                // que con el degradado viejo (stop blanco arriba) el
+                // slider de opacidad apenas se notaba. La base da
+                // rango real: a0.55 el panel es vidrio claro y a0.95,
+                // sólido (el velo de Liquid Glass resta ~34 fijos, por
+                // eso la base tiene que ser generosa).
+                shape.fill(Color.white.opacity(0.45))
+                shape.fill(Color.black.opacity(settings.panelOpacity))
+                // Sombra sutil hacia abajo (el +0.06 de antes).
+                shape.fill(
+                    LinearGradient(
+                        colors: [.clear, Color.black.opacity(0.06)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
                 )
-            )
+            }
             // Lavado con el color de la canción (como Lumio): el notch
-            // se ilumina con la carátula mientras suena.
+            // se ilumina con la carátula mientras suena. En Liquid Glass
+            // a mitad para no matar la translucidez.
             if let tint = music.tint {
                 shape.fill(
                     LinearGradient(
-                        colors: [
+                        colors: settings.liquidGlass ? [
+                            tint.opacity(0.17),
+                            tint.opacity(0.06),
+                            tint.opacity(0.02)
+                        ] : [
                             tint.opacity(0.34),
                             tint.opacity(0.13),
                             tint.opacity(0.04)
@@ -323,7 +548,13 @@ struct NotchRootView: View {
                 .transition(.opacity)
             }
         }
-        .overlay(shape.stroke(Color.white.opacity(0.09), lineWidth: 1))
+        .overlay {
+            // El vidrio de Apple ya trae su propio filo; pintar otro
+            // encima duplica el borde y canta al hacer scroll.
+            if !settings.liquidGlass {
+                shape.stroke(Color.white.opacity(0.09), lineWidth: 1)
+            }
+        }
         // Luz viva en el filo superior: toma el color de la canción si
         // hay, blanco cálido si no.
         .overlay(alignment: .top) {
@@ -339,7 +570,23 @@ struct NotchRootView: View {
         }
         .animation(.easeInOut(duration: 1.1), value: music.tint)
         .liquidGlass(settings.liquidGlass, radius: 18, topFlat: true)
-        .shadow(radius: 24)
+        // Sin anillo de foco SOBRE el vidrio: al pinchar, el sistema
+        // dibuja un borde GRIS con esquinas a 90° que tapa el filo
+        // redondeado del Liquid Glass (solo se ve con el vidrio
+        // activado, que es cuando el borde lo pinta .glassEffect).
+        .focusEffectDisabled()
+        // Recorte a la silueta redondeada. Es lo que YA hacía
+        // GlassLayers (el fallback de macOS14/15, NotchControls) y lo
+        // que faltaba en el camino moderno: sin esto, todo lo que
+        // .glassEffect pinte con los límites rectangulares de la vista
+        // se sale por las esquinas y el borde deja de redondearse al
+        // ponerse la ventana clave.
+        .clipShape(shape)
+        // Sin .shadow aquí: el recorte rectangular de la ventana lo
+        // cortaba en seco y dibujaba un contorno negro con esquina a
+        // 90° (pico) fuera de las esquinas redondeadas. La profundidad
+        // la da la sombra del sistema (hasShadow del panel), que
+        // sigue la forma real del contenido.
     }
 }
 
