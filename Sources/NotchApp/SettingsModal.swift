@@ -64,6 +64,10 @@ final class SettingsWindowController: NSObject {
     /// reabrir el panel por encima de esta ventana.
     var isVisible: Bool { window?.isVisible == true }
 
+    /// Frame actual (para recortar la captura en el instante exacto:
+    /// la ventana se mueve sola al desplegarse el panel).
+    var currentFrame: NSRect? { window?.frame }
+
     /// Posición guardada para volver atrás cuando el panel se cierra.
     private var savedOrigin: NSPoint?
 
@@ -474,6 +478,48 @@ struct SettingsModalView: View {
             statusRow(ok: axTrusted, label: tr("set.stAx"), target: .alerts)
             statusRow(ok: calService.auth == .granted, label: tr("set.stCal"),
                       target: .connections)
+            // Actualizar SIEMPRE a la vista: comprueba GitHub y, si
+            // hay un zip más nuevo, lo instala (mismo camino que la
+            // tarjeta de Datos, pero sin tener que buscarla).
+            Button {
+                checkForUpdate(autoInstall: true)
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: updateIcon)
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(updateTint)
+                        .frame(width: 18, height: 18)
+                        .background(
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .fill(updateTint.opacity(0.16))
+                        )
+                    Text(quickLabel)
+                        .font(.notchMono(9))
+                        .foregroundStyle(Color.white.opacity(0.78))
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.75)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    if update == .checking || update == .working {
+                        ProgressView().scaleEffect(0.55).frame(width: 14, height: 14)
+                    }
+                }
+                .padding(.horizontal, 9).padding(.vertical, 7)
+                .frame(minHeight: 26)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.white.opacity(0.05))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(updateTint.opacity(0.3), lineWidth: 1)
+                )
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(update == .checking || update == .working)
+            .accessibilityLabel(tr("set.updateCheck"))
+            .accessibilityHint(updateStatusText)
             Button { confirmQuit() } label: {
                 HStack(spacing: 7) {
                     Image(systemName: "power")
@@ -1260,7 +1306,7 @@ struct SettingsModalView: View {
     /// ¿Se puede auto-instalar? Solo si la app vive en Aplicaciones:
     /// sustituir un build de desarrollo no tendría sentido.
     private var canAutoUpdate: Bool {
-        Bundle.main.bundleURL.path.contains("/Applications/")
+        NotchUpdater.canAutoInstall
     }
 
     private var updateStatusText: String {
@@ -1273,6 +1319,30 @@ struct SettingsModalView: View {
         case .release(let tag): return tr("set.updateNew", tag)
         case .commits(let date): return tr("set.updateCommits", date)
         case .failed: return tr("set.updErr")
+        }
+    }
+
+    /// Texto del botón del pie: en reposo la ACCIÓN («Buscar
+    /// actualización»); una vez comprobado, el resultado.
+    private var quickLabel: String {
+        update == .idle ? tr("set.updateCheck") : updateStatusText
+    }
+
+    /// Icono y color del botón de actualizar del pie según el estado.
+    private var updateIcon: String {
+        switch update {
+        case .release: return "arrow.down.circle.fill"
+        case .upToDate: return "checkmark.circle.fill"
+        case .failed: return "exclamationmark.triangle.fill"
+        default: return "arrow.triangle.2.circlepath"
+        }
+    }
+
+    private var updateTint: Color {
+        switch update {
+        case .release, .upToDate: return Color(hex: "2FBF71")
+        case .failed: return Color(hex: "E0574B")
+        default: return settings.accent
         }
     }
 
@@ -1332,7 +1402,10 @@ struct SettingsModalView: View {
         }
     }
 
-    private func checkForUpdate() {
+    /// Comprueba GitHub. Con `autoInstall` y un release más nuevo,
+    /// instala directo (así lo hace el botón del pie y el menú de
+    /// barra); sin él, solo ofrece el botón «Actualizar» en Datos.
+    private func checkForUpdate(autoInstall: Bool = false) {
         update = .checking
         NotchUpdater.check { outcome in
             DispatchQueue.main.async {
@@ -1340,14 +1413,15 @@ struct SettingsModalView: View {
                 case .upToDate:
                     self.update = .upToDate
                 case .release(let rel):
-                    if self.canAutoUpdate {
-                        self.pendingRelease = rel
-                        self.update = .release(rel.tag_name)
+                    guard self.canAutoUpdate else { self.update = .noInstall; return }
+                    self.pendingRelease = rel
+                    if autoInstall {
+                        self.installUpdate()
                     } else {
-                        self.update = .noInstall
+                        self.update = .release(rel.tag_name)
                     }
                 case .commits(let date):
-                    self.update = .commits(Self.dateLabel(date))
+                    self.update = .commits(NotchUpdater.dateLabel(date))
                 case .failure:
                     self.update = .failed("")
                 }
@@ -1380,10 +1454,7 @@ struct SettingsModalView: View {
 
     /// Fecha corta y legible para el estado («1 dic, 13:42»).
     private static func dateLabel(_ d: Date) -> String {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "es_ES")
-        f.dateFormat = "d MMM, HH:mm"
-        return f.string(from: d)
+        NotchUpdater.dateLabel(d)
     }
 
     private func confirmUninstall() {
@@ -2041,8 +2112,10 @@ private enum NotchNews {
     }
 
     static let releases: [Release] = [
+        Release(version: "v1.2.0", date: "2 dic 2026", bullets: [
+            "news.v120a", "news.v120b"]),
         Release(version: "v1.1.1", date: "1 dic 2026", bullets: [
-            "news.v111a"]),
+            "news.v111a", "news.v111b"]),
         Release(version: "v1.1.0", date: "1 dic 2026", bullets: [
             "news.v110a", "news.v110b", "news.v110c", "news.v110d",
             "news.v110e", "news.v110f", "news.v110g", "news.v110h",
