@@ -14,9 +14,10 @@ import SwiftUI
 struct WaitingToastView: View {
     @ObservedObject var state: WaitingToastState
     var onTap: () -> Void = {}
+    var onSnooze: (TimeInterval) -> Void = { _ in }
 
     var body: some View {
-        ToastShell(visible: state.visible, onTap: onTap) { pill }
+        ToastShell(visible: state.visible) { pill }
     }
 
     private var pill: some View {
@@ -50,6 +51,7 @@ struct WaitingToastView: View {
                     .lineLimit(2)
             }
             Spacer(minLength: 2)
+            ToastSnoozeButton(tint: .white) { onSnooze($0) }
             Image(systemName: "chevron.right")
                 .font(.system(size: 11, weight: .bold))
                 .foregroundStyle(Color.white.opacity(0.5))
@@ -59,6 +61,7 @@ struct WaitingToastView: View {
         .background(toastGlass)
         .liquidGlass(NotchSettings.shared.liquidGlass, radius: 18)
         .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .onTapGesture(perform: onTap)
     }
 
     /// Vidrio de la píldora, lavado con el color del agente que
@@ -78,12 +81,16 @@ final class WaitingToastState: ObservableObject {
     /// Hora del mensaje (estilo notificación), se fija al mostrar.
     @Published var time = ""
     private var hideWork: DispatchWorkItem?
+    private var snoozeWork: DispatchWorkItem?
     private var gen = 0
+    var isBlocked: (() -> Bool)?
 
     /// Muestra el aviso (reinicia si ya había uno).
     func announce(title: String, subtitle: String, colorHex: String?) {
         // Modo examen: sin píldora (queda registrada para revisarla al salir).
         guard !ExamMode.shared.shouldMute(title) else { return }
+        guard isBlocked?() != true else { return }
+        snoozeWork?.cancel()
         gen += 1
         let g = gen
         hideWork?.cancel()
@@ -99,6 +106,18 @@ final class WaitingToastState: ObservableObject {
         }
         hideWork = w
         DispatchQueue.main.asyncAfter(deadline: .now() + secs, execute: w)
+    }
+
+    /// Posponer: oculta y vuelve a mostrar tras `seconds`.
+    func snooze(_ seconds: TimeInterval) {
+        let t = title, s = subtitle, c = colorHex
+        hideNow()
+        snoozeWork?.cancel()
+        let w = DispatchWorkItem { [weak self] in
+            self?.announce(title: t, subtitle: s, colorHex: c)
+        }
+        snoozeWork = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: w)
     }
 
     func hideNow() {
@@ -123,13 +142,16 @@ final class WaitingToastController {
     var isBlocked: (() -> Bool)?
 
     func rebuild(notches: [ScreenNotch]) {
+        state.isBlocked = { [weak self] in self?.isPanelVisible?() == true }
         // Al revés que los otros avisos: acepta el clic para responder.
         // Solo mientras la píldora está visible (lo sincroniza el sink).
         rebuildToastPanels(&panels, notches: notches, tag: "WAITTOAST") { frame in
             let p = makeToastPanel(frame: frame)
-            p.contentView = FirstMouseHostingView(rootView: WaitingToastView(state: state) { [weak self] in
+            p.contentView = FirstMouseHostingView(rootView: WaitingToastView(state: state, onTap: { [weak self] in
                 self?.onTap?()
-            })
+            }, onSnooze: { [weak self] secs in
+                self?.state.snooze(secs)
+            }))
             return p
         }
         // La ventana invisible (aviso oculto) no debe comerse los

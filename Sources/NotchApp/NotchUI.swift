@@ -61,8 +61,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var hover = NotchHoverController()
     /// Poll del bocadillo de navbar (las tracking areas no llegan aquí).
     private var navPoll: Timer?
-    /// Atajo global del portapapeles (configurable en Atajos).
-    private var clipHotKey = ClipHotKey()
+    /// Gestor de atajos globales configurables (⌘K, portapapeles, etc.).
+    private let hotkeys = HotkeyManager.shared
     private var notchAnchorX: CGFloat?
     private var notchTopY: CGFloat?
     private var notchWidth: CGFloat?
@@ -112,8 +112,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         rebuildWindow()
         installHover()
         installNavHover()
-        installClipboard()
+        installHotkeys()
         installReminders()
+        NotificationCenter.default.addObserver(forName: .notchRefreshAgents, object: nil, queue: .main) { [weak self] _ in self?.refreshNow() }
+        NotificationCenter.default.addObserver(forName: .notchCheckUpdate, object: nil, queue: .main) { [weak self] _ in self?.checkUpdateFromMenu() }
+        NotificationCenter.default.addObserver(forName: .notchOpenPanel, object: nil, queue: .main) { [weak self] _ in
+            if self?.windowController?.isVisible != true { self?.showPanel() }
+        }
 
         // Precargas fuera del hilo principal: el historial (JSONL) y el
         // clima con ciudad guardada. Así entrar en Actividad, Mac o el
@@ -718,18 +723,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
     }
 
-    /// Portapapeles: vigila en memoria + atajo global configurable.
-    private func installClipboard() {
+    /// Atajos globales: portapapeles, panel, paleta, examen, foco, etc.
+    private func installHotkeys() {
         NotchContext.shared.clips.start()
-        clipHotKey.onFire = { [weak self] in
-            guard NotchSettings.shared.clipHotkeyEnabled else { return }
-            self?.toggleClipboard()
+        hotkeys.handlers[.clipboard] = { [weak self] in self?.toggleClipboard() }
+        hotkeys.handlers[.togglePanel] = { [weak self] in self?.toggleNotch() }
+        hotkeys.handlers[.commandPalette] = { [weak self] in self?.toggleCommandPalette() }
+        hotkeys.handlers[.examMode] = { ExamMode.shared.toggle() }
+        hotkeys.handlers[.focusTimer] = {
+            let t = NotchContext.shared.focusTimer
+            if !t.running { t.start() }
+            else if t.paused { t.resume() }
+            else { t.pause() }
         }
-        clipHotKey.start()
+        hotkeys.handlers[.toggleAwake] = {
+            let a = NotchContext.shared.awake
+            if a.active { a.stop() } else { a.set("forever") }
+        }
+        hotkeys.handlers[.openSettings] = { [weak self] in self?.openSettings() }
+        hotkeys.start()
     }
 
     private func toggleClipboard() {
         ClipPopupCenter.shared.toggle(store: NotchContext.shared.clips)
+    }
+
+    private func toggleCommandPalette() {
+        if windowController?.isVisible != true { showPanel() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            NotificationCenter.default.post(name: .notchToggleCommandPalette, object: nil)
+        }
     }
 
     // MARK: - UNUserNotificationCenterDelegate
@@ -823,5 +846,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 enum ExtraTabsProvider {
     static var makeTabs: (() -> [(title: String, view: AnyView)])?
     static func tabs() -> [(title: String, view: AnyView)] { makeTabs?() ?? [] }
+}
+
+extension Notification.Name {
+    static let notchToggleCommandPalette = Notification.Name("notchToggleCommandPalette")
+    static let notchRefreshAgents = Notification.Name("notchRefreshAgents")
+    static let notchCheckUpdate = Notification.Name("notchCheckUpdate")
+    static let notchOpenPanel = Notification.Name("notchOpenPanel")
 }
 #endif

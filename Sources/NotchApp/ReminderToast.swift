@@ -18,9 +18,10 @@ extension Notification.Name {
 struct ReminderToastView: View {
     @ObservedObject var state: ReminderToastState
     var onTap: () -> Void = {}
+    var onSnooze: (TimeInterval) -> Void = { _ in }
 
     var body: some View {
-        ToastShell(visible: state.visible, onTap: onTap) { pill }
+        ToastShell(visible: state.visible) { pill }
     }
 
     private var pill: some View {
@@ -52,6 +53,7 @@ struct ReminderToastView: View {
                     .lineLimit(2)
             }
             Spacer(minLength: 2)
+            ToastSnoozeButton(tint: .white) { onSnooze($0) }
             Image(systemName: "chevron.right")
                 .font(.system(size: 11, weight: .bold))
                 .foregroundStyle(Color.white.opacity(0.5))
@@ -61,6 +63,7 @@ struct ReminderToastView: View {
         .background(toastGlass)
         .liquidGlass(NotchSettings.shared.liquidGlass, radius: 18)
         .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .onTapGesture(perform: onTap)
     }
 
     /// Vidrio de la píldora, lavado con el acento de la app.
@@ -76,11 +79,15 @@ final class ReminderToastState: ObservableObject {
     /// Hora del mensaje (estilo notificación), se fija al mostrar.
     @Published var time = ""
     private var hideWork: DispatchWorkItem?
+    private var snoozeWork: DispatchWorkItem?
     private var gen = 0
+    var isBlocked: (() -> Bool)?
 
     func announce(title: String, subtitle: String) {
         // Modo examen: sin píldora (queda registrada para revisarla al salir).
         guard !ExamMode.shared.shouldMute(title) else { return }
+        guard isBlocked?() != true else { return }
+        snoozeWork?.cancel()
         gen += 1
         let g = gen
         hideWork?.cancel()
@@ -97,6 +104,18 @@ final class ReminderToastState: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + secs, execute: w)
     }
 
+    /// Posponer: oculta y vuelve a mostrar tras `seconds`.
+    func snooze(_ seconds: TimeInterval) {
+        let t = title, s = subtitle
+        hideNow()
+        snoozeWork?.cancel()
+        let w = DispatchWorkItem { [weak self] in
+            self?.announce(title: t, subtitle: s)
+        }
+        snoozeWork = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: w)
+    }
+
     func hideNow() {
         gen += 1
         hideWork?.cancel()
@@ -111,13 +130,16 @@ final class ReminderToastController {
     var isPanelVisible: (() -> Bool)?
     var onTap: (() -> Void)?
     func rebuild(notches: [ScreenNotch]) {
+        state.isBlocked = { [weak self] in self?.isPanelVisible?() == true }
         // Solo intercepta el clic con la píldora visible (lo sincroniza
         // el sink con state.$visible); oculto deja pasar los clics.
         rebuildToastPanels(&panels, notches: notches, tag: "REMINDERTOAST") { frame in
             let p = makeToastPanel(frame: frame)
-            p.contentView = FirstMouseHostingView(rootView: ReminderToastView(state: state) { [weak self] in
+            p.contentView = FirstMouseHostingView(rootView: ReminderToastView(state: state, onTap: { [weak self] in
                 self?.onTap?()
-            })
+            }, onSnooze: { [weak self] secs in
+                self?.state.snooze(secs)
+            }))
             return p
         }
         // Ventana invisible (aviso oculto): que deje pasar los clics

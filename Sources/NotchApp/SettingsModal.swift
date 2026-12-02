@@ -1,7 +1,9 @@
 #if os(macOS)
 import AppKit
+import ApplicationServices
 import NotchCore
 import SwiftUI
+import UserNotifications
 
 /// Modal de ajustes rediseñado: ventana lateral (sidebar + contenido),
 /// estilo macOS Ajustes con acento de NOTCH. Todo se aplica al instante.
@@ -109,12 +111,13 @@ extension Notification.Name {
 }
 
 private enum SettingsPage: String, CaseIterable, Identifiable {
-    case general, appearance, behavior, shortcuts, alerts, connections, data, news
+    case general, permissions, appearance, behavior, shortcuts, alerts, connections, data, news
     var id: String { rawValue }
 
     var icon: String {
         switch self {
         case .general: return "house.fill"
+        case .permissions: return "checkmark.shield.fill"
         case .appearance: return "paintpalette.fill"
         case .behavior: return "cursorarrow.click.2"
         case .shortcuts: return "keyboard"
@@ -128,6 +131,7 @@ private enum SettingsPage: String, CaseIterable, Identifiable {
     var titleKey: String {
         switch self {
         case .general: return "set.general"
+        case .permissions: return "perm.guide"
         case .appearance: return "set.appearance"
         case .behavior: return "set.behavior"
         case .shortcuts: return "set.shortcuts"
@@ -156,8 +160,8 @@ struct SettingsModalView: View {
     @State private var tgStatus = ""
     @State private var tgOk = false
     @State private var waOpen = false
-    /// Grabador de teclas de la página Atajos.
-    @State private var recordingKey = false
+    /// Grabador de teclas de la página Atajos (acción en grabación).
+    @State private var recordingAction: HotkeyAction? = nil
     @State private var keyMonitor: Any?
     /// Texto del buscador del sidebar.
     @State private var search = ""
@@ -172,6 +176,10 @@ struct SettingsModalView: View {
     @State private var pendingRelease: NotchUpdater.Release?
     /// Accesibilidad concedida (vive en vivo en la fila de Avisos).
     @State private var axTrusted = ReplyService.shared.isTrusted
+    /// Estado de notificaciones del sistema (para guía de permisos).
+    @State private var notifGranted: Bool? = nil
+    /// Input Monitoring concedido.
+    @State private var inputMonitoringOk = CGPreflightListenEventAccess()
     /// Foco de teclado en el sidebar (anillo visible al pulsar Tab).
     @FocusState private var focusedNav: SettingsPage?
 
@@ -183,6 +191,9 @@ struct SettingsModalView: View {
         (.general, ["inicio", "home", "marca", "enlaces", "idioma", "language",
                     "español", "english", "arranque", "login", "versión", "version",
                     "salir", "cerrar", "quit", "terminar", "proceso", "kill"]),
+        (.permissions, ["permiso", "permisos", "accesibilidad", "accessibility",
+                        "input monitoring", "calendario", "ubicación", "notificaciones",
+                        "privacidad", "onboarding", "guía", "guide"]),
         (.appearance, ["color", "colores", "tema", "acento", "opacidad", "vidrio",
                        "liquid", "glass", "pestañas", "pestaña", "orden", "navbar"]),
         (.behavior, ["comportamiento", "clic", "ratón", "hover", "portapapeles",
@@ -227,10 +238,9 @@ struct SettingsModalView: View {
         .task {
             while !Task.isCancelled {
                 let t = ReplyService.shared.isTrusted
-                if t != axTrusted {
-                    axTrusted = t
-                    fputs("NOTCH-SNIFF permiso=\(t)\n", stderr)
-                }
+                if t != axTrusted { axTrusted = t; fputs("NOTCH-SNIFF permiso=\(t)\n", stderr) }
+                let im = CGPreflightListenEventAccess()
+                if im != inputMonitoringOk { inputMonitoringOk = im }
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
             }
         }
@@ -245,13 +255,12 @@ struct SettingsModalView: View {
 
     // MARK: - Sidebar
 
-    /// Grupos del sidebar: cinco cabeceras en vez de ocho apartados
-    /// sueltos (misma cantidad de páginas, mucho más localizables).
+    /// Grupos del sidebar: apartados temáticos.
     private enum NavGroup: CaseIterable {
         case general, interface, links, alerts, data
         var pages: [SettingsPage] {
             switch self {
-            case .general: return [.general, .news]
+            case .general: return [.general, .permissions, .news]
             case .interface: return [.appearance, .behavior]
             case .links: return [.shortcuts, .connections]
             case .alerts: return [.alerts]
@@ -652,6 +661,7 @@ struct SettingsModalView: View {
                     VStack(alignment: .leading, spacing: 16) {
                         switch page {
                         case .general: generalPage
+                        case .permissions: permissionsPage
                         case .appearance: appearancePage
                         case .behavior: behaviorPage
                         case .shortcuts: shortcutsPage
@@ -695,6 +705,129 @@ struct SettingsModalView: View {
             // una conducta, no una preferencia general. Y «Terminar
             // NOTCH» está en el pie del sidebar, visible siempre.
         }
+    }
+
+    // MARK: - Permisos (onboarding guiado)
+
+    private var permissionsPage: some View {
+        VStack(spacing: 12) {
+            SettingsCard(label: tr("perm.guide"), icon: "checkmark.shield.fill", accent: settings.accent) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(tr("perm.guideSub"))
+                        .font(.caption2)
+                        .foregroundStyle(Color.white.opacity(0.55))
+                        .fixedSize(horizontal: false, vertical: true)
+                    let allOk = axTrusted && inputMonitoringOk
+                        && (calService.auth == .granted || !settings.useSystemCalendar)
+                        && (settings.useLocation || true) // location is optional
+                        && (notifGranted == true || !settings.remindersEnabled)
+                    HStack(spacing: 6) {
+                        Image(systemName: allOk ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                            .foregroundStyle(allOk ? Color(hex: "2FBF71") : .orange)
+                        Text(allOk ? tr("perm.allOk") : tr("perm.somePending"))
+                            .font(.caption2)
+                            .foregroundStyle(Color.white.opacity(0.7))
+                    }
+                }
+            }
+
+            SettingsCard(label: tr("perm.ax"), icon: "accessibility", accent: settings.accent) {
+                permRow(
+                    ok: axTrusted,
+                    desc: tr("perm.axDesc"),
+                    action: tr("perm.open"),
+                    actionFn: { openPrivacyPane("Privacy_Accessibility") }
+                )
+            }
+
+            SettingsCard(label: tr("perm.input"), icon: "keyboard.badge.eye", accent: settings.accent) {
+                permRow(
+                    ok: inputMonitoringOk,
+                    desc: tr("perm.inputDesc"),
+                    action: tr("perm.open"),
+                    actionFn: { openPrivacyPane("Privacy_ListenEvent") }
+                )
+            }
+
+            SettingsCard(label: tr("perm.cal"), icon: "calendar", accent: settings.accent) {
+                let ok = calService.auth == .granted
+                permRow(
+                    ok: ok,
+                    desc: tr("perm.calDesc"),
+                    action: ok ? tr("perm.open") : tr("perm.request"),
+                    actionFn: {
+                        if ok { openPrivacyPane("Privacy_Calendars") }
+                        else { CalService.shared.requestAccess() }
+                    }
+                )
+            }
+
+            SettingsCard(label: tr("perm.loc"), icon: "location.fill", accent: settings.accent) {
+                let ok = settings.useLocation
+                permRow(
+                    ok: ok,
+                    desc: tr("perm.locDesc"),
+                    action: ok ? tr("perm.open") : tr("set.on"),
+                    actionFn: {
+                        if ok { openPrivacyPane("Privacy_LocationServices") }
+                        else { settings.useLocation = true }
+                    }
+                )
+            }
+
+            SettingsCard(label: tr("perm.notif"), icon: "bell.badge.fill", accent: settings.accent) {
+                permRow(
+                    ok: notifGranted == true,
+                    desc: tr("perm.notifDesc"),
+                    action: tr("perm.open"),
+                    actionFn: { openPrivacyPane("Notifications") }
+                )
+            }
+        }
+        .onAppear { refreshPermissionStatuses() }
+    }
+
+    private func permRow(ok: Bool, desc: String, action: String, actionFn: @escaping () -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(ok ? Color(hex: "2FBF71") : Color.orange)
+                    .frame(width: 8, height: 8)
+                Text(ok ? tr("perm.status.ok") : tr("perm.status.pending"))
+                    .font(.notchMono(9))
+                    .foregroundStyle(ok ? Color(hex: "2FBF71") : .orange)
+                Spacer()
+                Button(action) { actionFn() }
+                    .buttonStyle(NotchGhostButton(size: .small, tint: settings.accent))
+            }
+            Text(desc)
+                .font(.caption2)
+                .foregroundStyle(Color.white.opacity(0.55))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func refreshPermissionStatuses() {
+        axTrusted = ReplyService.shared.isTrusted
+        inputMonitoringOk = CGPreflightListenEventAccess()
+        CalService.shared.refreshStatus()
+        if ReminderSystem.available {
+            UNUserNotificationCenter.current().getNotificationSettings { s in
+                DispatchQueue.main.async { notifGranted = s.authorizationStatus == .authorized }
+            }
+        } else {
+            notifGranted = false
+        }
+    }
+
+    private func openPrivacyPane(_ pane: String) {
+        let urlStr: String
+        if pane == "Notifications" {
+            urlStr = "x-apple.systempreferences:com.apple.preference.notifications"
+        } else {
+            urlStr = "x-apple.systempreferences:com.apple.preference.security?\(pane)"
+        }
+        if let url = URL(string: urlStr) { NSWorkspace.shared.open(url) }
     }
 
     // MARK: - Apariencia
@@ -1088,47 +1221,23 @@ struct SettingsModalView: View {
 
     // MARK: - Atajos
 
-    /// Atajos configurables: la tecla del portapapeles (con grabador
-    /// de teclas: pulsa cualquier tecla y queda en doble toque) y la
-    /// nota rápida (informativo).
+    /// Atajos globales configurables: doble toque de la tecla elegida.
     private var shortcutsPage: some View {
         VStack(spacing: 12) {
-            // La tarjeta es del ATAJO, no del portapaveles en sí: con
-            // el mismo título que la de Comportamiento se perdían las
-            // dos tras leerlas como una sola.
-            SettingsCard(label: tr("set.clipHotkey"), icon: "keyboard.fill", accent: settings.accent) {
+            SettingsCard(label: tr("set.hkGlobal"), icon: "keyboard.fill", accent: settings.accent) {
                 VStack(spacing: 2) {
-                    IconToggleRow(icon: "command", label: tr("set.clipHotkey"),
-                                  subtitle: tr("set.clipHotkeySub"),
-                                  isOn: $settings.clipHotkeyEnabled, accent: settings.accent) {}
-                    Divider().background(Color.white.opacity(0.07))
-                    HStack(spacing: 8) {
-                        Text(tr("set.hkCurrent"))
-                            .font(.caption2)
-                            .foregroundStyle(Color.white.opacity(0.5))
-                        Text(currentHotkeyLabel)
-                            .font(.notchMono(11))
-                            .foregroundStyle(settings.accent)
-                        Spacer()
-                        Button(recordingKey ? tr("set.hkListening") : tr("set.hkCapture")) {
-                            if recordingKey { stopKeyRecording() } else { startKeyRecording() }
-                        }
-                        .buttonStyle(NotchGhostButton(size: .small, tint: settings.accent))
-                    }
-                    .padding(.vertical, 4)
-                    if !settings.clipHotkeyKey.isEmpty {
-                        Divider().background(Color.white.opacity(0.07))
-                        HStack {
-                            Button(tr("set.hkRestore")) { settings.clipHotkeyKey = "" }
-                                .buttonStyle(NotchGhostButton(size: .small, tint: settings.accent))
-                            Spacer()
-                        }
-                    }
-                    Divider().background(Color.white.opacity(0.07))
-                    Text(tr("set.hkHint"))
+                    Text(tr("set.hkGlobalSub"))
                         .font(.caption2)
-                        .foregroundStyle(Color.white.opacity(0.45))
+                        .foregroundStyle(Color.white.opacity(0.55))
                         .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.bottom, 4)
+                    ForEach(Array(HotkeyAction.allCases.enumerated()), id: \.element.id) { idx, action in
+                        hotkeyRow(action)
+                        if idx < HotkeyAction.allCases.count - 1 {
+                            Divider().background(Color.white.opacity(0.07))
+                        }
+                    }
                 }
             }
             SettingsCard(label: tr("set.hkNote"), icon: "hand.raised.fill", accent: settings.accent) {
@@ -1141,25 +1250,73 @@ struct SettingsModalView: View {
         .onDisappear { stopKeyRecording() }
     }
 
-    /// Etiqueta de la tecla actual: legado (doble ⌘) o la elegida.
-    private var currentHotkeyLabel: String {
-        settings.clipHotkeyKey.isEmpty
-            ? tr("set.hkKey⌘")
-            : "«\(settings.clipHotkeyKey)» ×2"
+    private func hotkeyRow(_ action: HotkeyAction) -> some View {
+        let enabled = Binding<Bool>(
+            get: { settings.globalHotkeysOn[action.rawValue] ?? action.defaultEnabled },
+            set: { settings.globalHotkeysOn[action.rawValue] = $0; HotkeyManager.shared.reload() }
+        )
+        let key = settings.globalHotkeys[action.rawValue] ?? action.defaultKey
+        let recording = recordingAction == action
+        return VStack(spacing: 4) {
+            HStack(spacing: 8) {
+                Image(systemName: action.icon)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(settings.accent)
+                    .frame(width: 22, height: 22)
+                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(settings.accent.opacity(0.14)))
+                Text(tr(action.titleKey))
+                    .font(.caption)
+                    .foregroundStyle(Color.white.opacity(0.85))
+                Spacer()
+                Toggle("", isOn: enabled)
+                    .toggleStyle(NotchToggleStyle(color: settings.accent, mini: true))
+                    .labelsHidden()
+            }
+            HStack(spacing: 8) {
+                Text(tr("set.hkKey"))
+                    .font(.caption2)
+                    .foregroundStyle(Color.white.opacity(0.45))
+                Text(hotkeyLabel(action: action, key: key))
+                    .font(.notchMono(10))
+                    .foregroundStyle(settings.accent)
+                Spacer()
+                Button(recording ? tr("set.hkListening") : tr("set.hkSet")) {
+                    if recording { stopKeyRecording() } else { startKeyRecording(for: action) }
+                }
+                .buttonStyle(NotchGhostButton(size: .small, tint: settings.accent))
+                if !key.isEmpty {
+                    Button(tr("set.hkClear")) {
+                        settings.globalHotkeys[action.rawValue] = ""
+                        HotkeyManager.shared.reload()
+                    }
+                    .buttonStyle(NotchGhostButton(size: .small, tint: settings.accent))
+                }
+            }
+            .padding(.leading, 30)
+        }
+        .padding(.vertical, 4)
     }
 
-    /// Grabador local: consume la próxima tecla (no se filtra a
-    /// ninguna app); Esc cancela. La tecla se guarda en doble toque.
-    private func startKeyRecording() {
+    private func hotkeyLabel(action: HotkeyAction, key: String) -> String {
+        if key.isEmpty {
+            return action == .clipboard ? tr("set.hkKey⌘") : tr("set.hkUnassigned")
+        }
+        return "«\(key)» ×2"
+    }
+
+    /// Grabador local: consume la próxima tecla; Esc cancela.
+    private func startKeyRecording(for action: HotkeyAction) {
         stopKeyRecording()
-        recordingKey = true
+        recordingAction = action
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { ev in
             if ev.keyCode == 53 { // Esc
                 self.stopKeyRecording()
                 return nil
             }
             guard let ch = ev.charactersIgnoringModifiers, !ch.isEmpty else { return nil }
-            self.settings.clipHotkeyKey = String(ch.prefix(1)).lowercased()
+            self.settings.globalHotkeys[action.rawValue] = String(ch.prefix(1)).lowercased()
+            self.settings.globalHotkeysOn[action.rawValue] = true
+            HotkeyManager.shared.reload()
             self.stopKeyRecording()
             return nil
         }
@@ -1168,7 +1325,7 @@ struct SettingsModalView: View {
     private func stopKeyRecording() {
         if let m = keyMonitor { NSEvent.removeMonitor(m) }
         keyMonitor = nil
-        recordingKey = false
+        recordingAction = nil
     }
 
     // MARK: - Conexiones
@@ -2112,6 +2269,8 @@ private enum NotchNews {
     }
 
     static let releases: [Release] = [
+        Release(version: "v1.3.0", date: "2 dic 2026", bullets: [
+            "news.v130a", "news.v130b", "news.v130c", "news.v130d", "news.v130e"]),
         Release(version: "v1.2.0", date: "2 dic 2026", bullets: [
             "news.v120a", "news.v120b"]),
         Release(version: "v1.1.1", date: "1 dic 2026", bullets: [

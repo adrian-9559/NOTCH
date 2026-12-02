@@ -77,6 +77,16 @@ final class NotchSettings: ObservableObject {
     @Published var clipAutoPaste: Bool {
         didSet { save() }
     }
+    /// Atajos globales configurables: acción -> tecla (doble toque).
+    /// "" o ausente = sin asignar. Claves: HotkeyAction.rawValue.
+    @Published var globalHotkeys: [String: String] {
+        didSet { save() }
+    }
+    /// Acciones de atajo activadas (acción -> bool). Por defecto true
+    /// si hay tecla asignada.
+    @Published var globalHotkeysOn: [String: Bool] {
+        didSet { save() }
+    }
     /// Avisos de recordatorios (píldora y/o sistema según el evento).
     @Published var remindersEnabled: Bool {
         didSet { save() }
@@ -153,9 +163,22 @@ final class NotchSettings: ObservableObject {
         historyDays = d.object(forKey: "notchHistoryDays") as? Double ?? 90
         let ms = d.string(forKey: "notchMusicSource") ?? "auto"
         musicSource = ["auto", "Music", "Spotify"].contains(ms) ? ms : "auto"
-        clipHotkeyEnabled = d.object(forKey: "notchClipHotkey") as? Bool ?? true
-        clipHotkeyKey = d.string(forKey: "notchClipHotkeyKey") ?? ""
+        let clipOn = d.object(forKey: "notchClipHotkey") as? Bool ?? true
+        let clipKey = d.string(forKey: "notchClipHotkeyKey") ?? ""
+        clipHotkeyEnabled = clipOn
+        clipHotkeyKey = clipKey
         clipAutoPaste = d.object(forKey: "notchClipAutoPaste") as? Bool ?? false
+        let hkData = d.data(forKey: "notchGlobalHotkeys")
+        var hk = (hkData.flatMap { try? JSONDecoder().decode([String: String].self, from: $0) }) ?? [:]
+        let hkOnData = d.data(forKey: "notchGlobalHotkeysOn")
+        var hkOn = (hkOnData.flatMap { try? JSONDecoder().decode([String: Bool].self, from: $0) }) ?? [:]
+        // Migración: el atajo de portapapeles legacy pasa al sistema genérico.
+        if hk["clipboard"] == nil {
+            hk["clipboard"] = clipKey
+            hkOn["clipboard"] = clipOn
+        }
+        globalHotkeys = hk
+        globalHotkeysOn = hkOn
         remindersEnabled = d.object(forKey: "notchRemindersEnabled") as? Bool ?? true
         useSystemCalendar = d.object(forKey: "notchUseSystemCalendar") as? Bool ?? false
         // Automático por defecto: la primera vez se pide consentimiento.
@@ -215,6 +238,12 @@ final class NotchSettings: ObservableObject {
         d.set(clipHotkeyEnabled, forKey: "notchClipHotkey")
         d.set(clipHotkeyKey, forKey: "notchClipHotkeyKey")
         d.set(clipAutoPaste, forKey: "notchClipAutoPaste")
+        if let data = try? JSONEncoder().encode(globalHotkeys) {
+            d.set(data, forKey: "notchGlobalHotkeys")
+        }
+        if let data = try? JSONEncoder().encode(globalHotkeysOn) {
+            d.set(data, forKey: "notchGlobalHotkeysOn")
+        }
         d.set(remindersEnabled, forKey: "notchRemindersEnabled")
         d.set(useSystemCalendar, forKey: "notchUseSystemCalendar")
         d.set(useLocation, forKey: "notchUseLocation")

@@ -14,11 +14,15 @@ final class MsgToastState: ObservableObject {
     /// Notificación desplegada con el botón ⌄: texto completo.
     @Published var expanded = false
     private var hideWork: DispatchWorkItem?
+    private var snoozeWork: DispatchWorkItem?
     private var gen = 0
+    var isBlocked: (() -> Bool)?
 
     func announce(app: String, tint: String, icon: String, text: String) {
         // Modo examen: sin píldora (queda registrada para revisarla al salir).
         guard !ExamMode.shared.shouldMute("\(app): \(text)") else { return }
+        guard isBlocked?() != true else { return }
+        snoozeWork?.cancel()
         gen += 1
         let g = gen
         hideWork?.cancel()
@@ -52,6 +56,18 @@ final class MsgToastState: ObservableObject {
         }
         hideWork = w
         DispatchQueue.main.asyncAfter(deadline: .now() + 10, execute: w)
+    }
+
+    /// Posponer: oculta y vuelve a mostrar tras `seconds`.
+    func snooze(_ seconds: TimeInterval) {
+        let a = app, t = tint, i = icon, tx = text
+        hideNow()
+        snoozeWork?.cancel()
+        let w = DispatchWorkItem { [weak self] in
+            self?.announce(app: a, tint: t, icon: i, text: tx)
+        }
+        snoozeWork = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: w)
     }
 
     func hideNow() {
@@ -99,6 +115,9 @@ final class MsgToastController {
     }
 
     func rebuild(notches: [ScreenNotch]) {
+        state.isBlocked = { [weak self] in
+            self?.isPanelVisible?() == true || self?.isBlocked?() == true
+        }
         // Ojo: antes este panel nacía con `alphaValue = 0` y nadie lo
         // subía, así que la píldora de mensajes nunca se veía. La
         // fábrica lo deja en 1 y la vista ya oculta su contenido.
@@ -109,7 +128,9 @@ final class MsgToastController {
         rebuildToastPanels(&panels, notches: notches, tag: "MSGTOAST",
                            size: NSSize(width: 340, height: 150)) { frame in
             let p = makeToastPanel(frame: frame)
-            p.contentView = NSHostingView(rootView: MsgToastView(state: state))
+            p.contentView = NSHostingView(rootView: MsgToastView(state: state) { [weak self] secs in
+                self?.state.snooze(secs)
+            })
             return p
         }
         // El botón de desplegar necesita clics: la fábrica deja la
@@ -131,6 +152,7 @@ final class MsgToastController {
 /// oscuro + tinte de la app) y con Liquid Glass si está activo.
 struct MsgToastView: View {
     @ObservedObject var state: MsgToastState
+    var onSnooze: (TimeInterval) -> Void = { _ in }
 
     var body: some View {
         ToastShell(visible: state.visible) { pill }
@@ -172,6 +194,7 @@ struct MsgToastView: View {
                 }
             }
             Spacer(minLength: 4)
+            ToastSnoozeButton(tint: .white) { onSnooze($0) }
             // Desplegar/plegar la notificación completa.
             Button {
                 state.setExpanded(!state.expanded)
