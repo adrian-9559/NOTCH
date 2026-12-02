@@ -9,7 +9,7 @@ import Foundation
 /// continuo» en docs/DEVELOPER.md) y hay que añadir su entrada en
 /// `NotchNews.releases`.
 enum AppVersion {
-    static let current = "v1.1.1"
+    static let current = "v1.2.0"
 }
 
 /// Comprueba y aplica actualizaciones desde GitHub.
@@ -85,7 +85,21 @@ enum NotchUpdater {
         return attrs[.modificationDate] as? Date
     }
 
+    /// Fecha corta y legible para el estado («1 dic, 13:42»).
+    static func dateLabel(_ d: Date) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "es_ES")
+        f.dateFormat = "d MMM, HH:mm"
+        return f.string(from: d)
+    }
+
     // MARK: - Consulta
+
+    /// ¿Se puede auto-instalar? Solo si la app vive en Aplicaciones:
+    /// sustituir un build de desarrollo no tendría sentido.
+    static var canAutoInstall: Bool {
+        Bundle.main.bundleURL.path.contains("/Applications/")
+    }
 
     static func check(completion: @escaping (Outcome) -> Void) {
         guard let url = URL(string: "https://api.github.com/repos/\(repo)/releases/latest") else {

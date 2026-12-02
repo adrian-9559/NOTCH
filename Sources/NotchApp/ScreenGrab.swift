@@ -47,6 +47,12 @@ enum ScreenGrab {
         do {
             try data.write(to: URL(fileURLWithPath: path))
             fputs("NOTCH-CAP ok \(path) \(img.width)x\(img.height)\n", stderr)
+            // Frame de Ajustes EN ESTE INSTANTE: la ventana se mueve
+            // sola (baja cuando se despliega el panel), así que sin
+            // esto los recortes salen siempre desalineados.
+            if let f = SettingsWindowController.shared.currentFrame {
+                fputs("NOTCH-CAP settings=\(Int(f.origin.x)),\(Int(f.origin.y)),\(Int(f.width)),\(Int(f.height))\n", stderr)
+            }
             return true
         } catch {
             fputs("NOTCH-CAP error escribiendo: \(error.localizedDescription)\n", stderr)

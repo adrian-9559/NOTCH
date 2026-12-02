@@ -505,6 +505,65 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         SettingsWindowController.shared.show()
     }
 
+    /// Menú de barra: comprueba GitHub y ofrece instalar la nueva.
+    @objc private func checkUpdateFromMenu() {
+        NotchUpdater.check { outcome in
+            DispatchQueue.main.async { [weak self] in
+                self?.presentUpdateOutcome(outcome)
+            }
+        }
+    }
+
+    private func presentUpdateOutcome(_ outcome: NotchUpdater.Outcome) {
+        let a = NSAlert()
+        a.messageText = tr("set.update")
+        switch outcome {
+        case .upToDate:
+            a.informativeText = tr("set.updateNone")
+            a.addButton(withTitle: tr("set.ok"))
+            a.runModal()
+        case .release(let rel):
+            guard NotchUpdater.canAutoInstall else {
+                a.informativeText = tr("set.updateNoInstall")
+                a.addButton(withTitle: tr("set.ok"))
+                a.runModal()
+                return
+            }
+            a.informativeText = tr("set.updateNew", rel.tag_name)
+            a.addButton(withTitle: tr("set.updateDo"))
+            a.addButton(withTitle: tr("mac.cancel"))
+            guard a.runModal() == .alertFirstButtonReturn else { return }
+            NotchUpdater.install(rel) { result in
+                DispatchQueue.main.async {
+                    switch result {
+                    case .success(let app):
+                        fputs("NOTCH-UPD menú instalada → \(app.path)\n", stderr)
+                        NotchUpdater.relaunch(installing: app)
+                        NSApp.terminate(nil)
+                    case .failure:
+                        fputs("NOTCH-UPD menú fallo\n", stderr)
+                        let e = NSAlert()
+                        e.messageText = tr("set.update")
+                        e.informativeText = tr("set.updErr")
+                        e.addButton(withTitle: tr("set.ok"))
+                        e.runModal()
+                    }
+                }
+            }
+        case .commits(let date):
+            a.informativeText = tr("set.updateCommits", NotchUpdater.dateLabel(date))
+            a.addButton(withTitle: tr("set.updateSee"))
+            a.addButton(withTitle: tr("set.ok"))
+            if a.runModal() == .alertFirstButtonReturn {
+                NSWorkspace.shared.open(NotchUpdater.repoURL)
+            }
+        case .failure:
+            a.informativeText = tr("set.updErr")
+            a.addButton(withTitle: tr("set.ok"))
+            a.runModal()
+        }
+    }
+
     // MARK: - Acciones (lote reply-in-notch las enriquece)
 
     private func allow(session: AgentSession) {
@@ -734,6 +793,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         menu.addItem(NSMenuItem(title: tr("menu.open"), action: #selector(toggleNotch), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: tr("menu.settings"), action: #selector(openSettings), keyEquivalent: ","))
         menu.addItem(NSMenuItem(title: tr("menu.refresh"), action: #selector(refreshNow), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: tr("set.updateCheck"), action: #selector(checkUpdateFromMenu), keyEquivalent: ""))
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: tr("menu.quit"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         statusItem.menu = menu
