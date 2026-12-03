@@ -1240,6 +1240,31 @@ struct SettingsModalView: View {
                     }
                 }
             }
+            // Crear atajos: lanza la app Atajos de macOS con las
+            // acciones de NOTCH (App Intents) disponibles para encadenar.
+            SettingsCard(label: tr("set.hkCreate"), icon: "plus.circle.fill", accent: settings.accent) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(tr("set.hkCreateSub"))
+                        .font(.caption2)
+                        .foregroundStyle(Color.white.opacity(0.55))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    HStack(spacing: 6) {
+                        ForEach(Self.shortcutIntents, id: \.self) { key in
+                            Text(tr(key))
+                                .font(.notchMono(9))
+                                .foregroundStyle(Color.white.opacity(0.7))
+                                .padding(.horizontal, 7).padding(.vertical, 3)
+                                .background(Capsule().fill(Color.white.opacity(0.07)))
+                        }
+                    }
+                    HStack {
+                        Spacer()
+                        Button(tr("set.hkCreateOpen")) { openShortcutsApp() }
+                            .buttonStyle(NotchGhostButton(size: .small, tint: settings.accent))
+                    }
+                }
+            }
             SettingsCard(label: tr("set.hkNote"), icon: "hand.raised.fill", accent: settings.accent) {
                 Text(tr("set.hkNoteSub"))
                     .font(.caption2)
@@ -1248,6 +1273,27 @@ struct SettingsModalView: View {
             }
         }
         .onDisappear { stopKeyRecording() }
+    }
+
+    /// Acciones de NOTCH que aparecen en la app Atajos (App Intents).
+    private static let shortcutIntents: [String] = [
+        "hk.action.examMode", "hk.action.focusTimer", "hk.action.toggleAwake",
+        "hk.action.togglePanel", "hk.action.agentStatus",
+    ]
+
+    /// Abre la app Atajos de macOS (esquema `shortcuts://`).
+    private func openShortcutsApp() {
+        fputs("NOTCH-SHORTCUTS abrir\n", stderr)
+        if let url = URL(string: "shortcuts://"), NSWorkspace.shared.open(url) { return }
+        // Sin esquema registrado: binario directo (si no está, aviso).
+        let app = URL(fileURLWithPath: "/System/Applications/Shortcuts.app")
+        if !NSWorkspace.shared.open(app) {
+            let a = NSAlert()
+            a.messageText = tr("set.hkCreate")
+            a.informativeText = tr("set.hkCreateNone")
+            a.addButton(withTitle: tr("set.ok"))
+            a.runModal()
+        }
     }
 
     private func hotkeyRow(_ action: HotkeyAction) -> some View {
