@@ -25,7 +25,7 @@ enum NotchLang: String, CaseIterable {
 
 /// IDs estables de pestaña (lo que se guarda en Ajustes).
 enum NotchTab: String, CaseIterable {
-    case shelf, focus, agenda, launcher, terminal, mac, tiempo, activity, agents, music, notes, tasks
+    case shelf, focus, agenda, launcher, terminal, servers, mac, tiempo, activity, agents, music, notes, tasks
 
     /// Título visible según el idioma.
     var title: String { tr("tab.\(rawValue)") }
@@ -37,6 +37,7 @@ enum NotchTab: String, CaseIterable {
         case .agenda: return "calendar"
         case .launcher: return "command"
         case .terminal: return "terminal"
+        case .servers: return "server.rack"
         case .mac: return "cpu"
         case .tiempo: return "cloud.sun.fill"
         case .activity: return "chart.bar"
@@ -71,7 +72,7 @@ enum NotchStrings {
         "es": [
             "tab.shelf": "Shelf", "tab.focus": "Focus", "tab.mac": "Mac",
             "tab.activity": "Actividad", "tab.agents": "Agentes", "tab.tiempo": "Tiempo", "tab.music": "Música", "tab.notes": "Notas",
-            "tab.tasks": "Tareas", "tab.terminal": "Terminal",
+            "tab.tasks": "Tareas", "tab.terminal": "Terminal", "tab.servers": "Servidores",
             "nav.more": "Más pestañas",
             "term.empty": "Sin terminales", "term.new": "Nueva", "term.close": "Cerrar",
             "term.agents": "Agentes", "term.hint": "Escribe un comando o lanza un agente",
@@ -123,6 +124,17 @@ enum NotchStrings {
             "mac.termTitle": "Terminar %@?", "mac.termBody": "PID %d · %d MB. Se envía SIGTERM.",
             "mac.termOk": "Terminar", "mac.cancel": "Cancelar",
             "mac.servers": "AGENT SERVERS", "mac.noServers": "Sin servidores en escucha",
+            "srv.title": "Servidores activos",
+            "srv.empty": "No hay servidores en escucha",
+            "srv.listening": "En escucha",
+            "srv.web": "Web",
+            "srv.service": "Servicio",
+            "srv.close": "Cerrar",
+            "srv.open": "Abrir",
+            "srv.refresh": "Actualizar",
+            "srv.port": "Puerto",
+            "srv.proc": "Proceso",
+            "srv.unknown": "Sin título",
             "mac.running": "Running", "mac.process": "Proceso",
             "mac.open": "Open", "mac.stop": "Stop",
             "mac.battery": "BATERÍA", "mac.health": "Salud",
@@ -312,6 +324,8 @@ enum NotchStrings {
             "news.v110l": "Manual de instalación (docs/INSTALL.md) con las dos formas: zip notarizado o build local sin cuenta Apple.",
             "news.v111a": "El menú de la barra de menús ya no muestra el contador de agentes: su ancho dejaba de saltar con cada transición.",
             "news.v111b": "Una sola fuente de versión: Novedades, el pie de Ajustes y el comprobador leen todos de AppVersion.",
+            "news.v140a": "Nueva pestaña Servidores (opcional): muestra todos los servidores activos, puerto, estado en escucha, proceso y título web cuando aplica.",
+            "news.v140b": "Desde Servidores puedes abrir la web local o cerrar un servicio activo con un clic.",
             "news.v130a": "Paleta de comandos (⌘K): busca pestañas y acciones, ejecuta sin levantar las manos del teclado.",
             "news.v130b": "Atajos globales configurables: doble toque para abrir el panel, portapapeles, temporizador, modo examen, mantener despierto y más.",
             "news.v130c": "Posponer avisos: los toasts de agentes, mensajes y recordatorios se pueden aplazar 5, 30 o 60 minutos.",
@@ -511,7 +525,7 @@ enum NotchStrings {
         "en": [
             "tab.shelf": "Shelf", "tab.focus": "Focus", "tab.mac": "Mac",
             "tab.activity": "Activity", "tab.agents": "Agents", "tab.tiempo": "Weather", "tab.music": "Music", "tab.notes": "Notes",
-            "tab.tasks": "Tasks", "tab.terminal": "Terminal",
+            "tab.tasks": "Tasks", "tab.terminal": "Terminal", "tab.servers": "Servers",
             "nav.more": "More tabs",
             "term.empty": "No terminals", "term.new": "New", "term.close": "Close",
             "term.agents": "Agents", "term.hint": "Type a command or launch an agent",
@@ -563,6 +577,17 @@ enum NotchStrings {
             "mac.termTitle": "Quit %@?", "mac.termBody": "PID %d · %d MB. SIGTERM is sent.",
             "mac.termOk": "Quit", "mac.cancel": "Cancel",
             "mac.servers": "AGENT SERVERS", "mac.noServers": "No listening servers",
+            "srv.title": "Active servers",
+            "srv.empty": "No listening servers",
+            "srv.listening": "Listening",
+            "srv.web": "Web",
+            "srv.service": "Service",
+            "srv.close": "Stop",
+            "srv.open": "Open",
+            "srv.refresh": "Refresh",
+            "srv.port": "Port",
+            "srv.proc": "Process",
+            "srv.unknown": "No title",
             "mac.running": "Running", "mac.process": "Process",
             "mac.open": "Open", "mac.stop": "Stop",
             "mac.battery": "BATTERY", "mac.health": "Health",
@@ -751,6 +776,8 @@ enum NotchStrings {
             "news.v110l": "Installation manual (docs/INSTALL.md) with both ways: notarized zip or local build without an Apple account.",
             "news.v111a": "The menu bar item no longer shows the agent count: its width stopped jumping on every transition.",
             "news.v111b": "Single source of version: Novedades, the Settings footer and the checker all read from AppVersion.",
+            "news.v140a": "New Servers tab (optional): shows all active servers, port, listening status, process, and web title when available.",
+            "news.v140b": "From Servers you can open the local web or stop an active service with one click.",
             "news.v130a": "Command palette (⌘K): search tabs and actions, run without leaving the keyboard.",
             "news.v130b": "Configurable global hotkeys: double-tap to open panel, clipboard, timer, exam mode, keep awake, and more.",
             "news.v130c": "Snooze alerts: agent, message, and reminder toasts can be postponed for 5, 30, or 60 minutes.",
@@ -950,7 +977,7 @@ enum NotchStrings {
         "fr": [
             "tab.shelf": "Casier", "tab.focus": "Focus", "tab.mac": "Mac",
             "tab.activity": "Activité", "tab.agents": "Agents", "tab.tiempo": "Météo", "tab.music": "Musique", "tab.notes": "Notes",
-            "tab.tasks": "Tâches", "tab.terminal": "Terminal",
+            "tab.tasks": "Tâches", "tab.terminal": "Terminal", "tab.servers": "Serveurs",
             "nav.more": "Plus d’onglets",
             "term.empty": "Aucun terminal", "term.new": "Nouveau", "term.close": "Fermer",
             "term.agents": "Agents", "term.hint": "Saisissez une commande ou lancez un agent",
@@ -1002,6 +1029,17 @@ enum NotchStrings {
             "mac.termTitle": "Quitter %@ ?", "mac.termBody": "PID %d · %d Mo. SIGTERM envoyé.",
             "mac.termOk": "Quitter", "mac.cancel": "Annuler",
             "mac.servers": "SERVEURS D'AGENTS", "mac.noServers": "Aucun serveur à l'écoute",
+            "srv.title": "Serveurs actifs",
+            "srv.empty": "Aucun serveur à l'écoute",
+            "srv.listening": "En écoute",
+            "srv.web": "Web",
+            "srv.service": "Service",
+            "srv.close": "Arrêter",
+            "srv.open": "Ouvrir",
+            "srv.refresh": "Actualiser",
+            "srv.port": "Port",
+            "srv.proc": "Processus",
+            "srv.unknown": "Sans titre",
             "mac.running": "En cours", "mac.process": "Processus",
             "mac.open": "Ouvrir", "mac.stop": "Arrêter",
             "mac.battery": "BATTERIE", "mac.health": "Santé",
@@ -1183,6 +1221,8 @@ enum NotchStrings {
             "cmd.toggleAwake": "Basculer garder éveillé",
             "cmd.toggleClipboard": "Ouvrir le presse-papiers",
             "cmd.refresh": "Actualiser les agents",
+            "news.v140a": "Nouvel onglet Serveurs (optionnel) : tous les serveurs actifs, port, état, processus et titre web.",
+            "news.v140b": "Depuis Serveurs, ouvre la web locale ou arrête un service actif en un clic.",
             "news.v130a": "Palette de commandes (⌘K) : recherche d'onglets et d'actions au clavier.",
             "news.v130b": "Raccourcis globaux configurables : double appui pour ouvrir le panneau, presse-papiers, minuteur, mode examen, etc.",
             "news.v130c": "Reporter les alertes : les toasts peuvent être reportés de 5, 30 ou 60 minutes.",
@@ -1301,7 +1341,7 @@ enum NotchStrings {
         "de": [
             "tab.shelf": "Ablage", "tab.focus": "Fokus", "tab.mac": "Mac",
             "tab.activity": "Aktivität", "tab.agents": "Agenten", "tab.tiempo": "Wetter", "tab.music": "Musik", "tab.notes": "Notizen",
-            "tab.tasks": "Aufgaben", "tab.terminal": "Terminal",
+            "tab.tasks": "Aufgaben", "tab.terminal": "Terminal", "tab.servers": "Server",
             "nav.more": "Weitere Tabs",
             "term.empty": "Keine Terminals", "term.new": "Neu", "term.close": "Schließen",
             "term.agents": "Agenten", "term.hint": "Befehl eingeben oder Agent starten",
@@ -1353,6 +1393,17 @@ enum NotchStrings {
             "mac.termTitle": "%@ beenden?", "mac.termBody": "PID %d · %d MB. SIGTERM wird gesendet.",
             "mac.termOk": "Beenden", "mac.cancel": "Abbrechen",
             "mac.servers": "AGENT-SERVER", "mac.noServers": "Keine Server aktiv",
+            "srv.title": "Aktive Server",
+            "srv.empty": "Keine Server aktiv",
+            "srv.listening": "Lauscht",
+            "srv.web": "Web",
+            "srv.service": "Dienst",
+            "srv.close": "Stoppen",
+            "srv.open": "Öffnen",
+            "srv.refresh": "Aktualisieren",
+            "srv.port": "Port",
+            "srv.proc": "Prozess",
+            "srv.unknown": "Ohne Titel",
             "mac.running": "Läuft", "mac.process": "Prozess",
             "mac.open": "Öffnen", "mac.stop": "Stoppen",
             "mac.battery": "AKKU", "mac.health": "Zustand",
@@ -1534,6 +1585,8 @@ enum NotchStrings {
             "cmd.toggleAwake": "Wach halten umschalten",
             "cmd.toggleClipboard": "Zwischenablage öffnen",
             "cmd.refresh": "Agenten aktualisieren",
+            "news.v140a": "Neuer Server-Tab (optional): zeigt alle aktiven Server, Port, Status, Prozess und Web-Titel.",
+            "news.v140b": "Von Server aus kannst du die lokale Web öffnen oder einen Dienst mit einem Klick stoppen.",
             "news.v130a": "Befehlspalette (⌘K): Tabs und Aktionen suchen und per Tastatur ausführen.",
             "news.v130b": "Konfigurierbare globale Kürzel: Doppeltippen für Panel, Zwischenablage, Timer, Prüfungsmodus usw.",
             "news.v130c": "Hinweise verschieben: Agent-, Nachrichten- und Erinnerungs-Toasts um 5, 30 oder 60 Minuten verschieben.",
