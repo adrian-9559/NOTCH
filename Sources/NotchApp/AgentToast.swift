@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+import Combine
 import NotchCore
 import SwiftUI
 
@@ -11,6 +12,7 @@ import SwiftUI
 /// Aviso estilo Lumio: sale del notch con el color del agente.
 struct AgentToastView: View {
     @ObservedObject var state: AgentToastState
+    var onSnooze: (TimeInterval) -> Void = { _ in }
 
     var body: some View {
         ToastShell(visible: state.visible) { pill }
@@ -48,6 +50,7 @@ struct AgentToastView: View {
                     .lineLimit(1)
             }
             Spacer(minLength: 4)
+            ToastSnoozeButton(tint: .white) { onSnooze($0) }
         }
         .padding(.horizontal, 12)
         .frame(width: 340, height: 64)
@@ -81,12 +84,17 @@ final class AgentToastState: ObservableObject {
     /// Hora del mensaje (estilo notificación), se fija al mostrar.
     @Published var time = ""
     private var hideWork: DispatchWorkItem?
+    private var snoozeWork: DispatchWorkItem?
     private var gen = 0
+    /// Guard opcional (p. ej. panel abierto): si devuelve true, no se muestra.
+    var isBlocked: (() -> Bool)?
 
     /// Muestra el aviso (reinicia si ya había uno).
     func announce(title: String, subtitle: String, colorHex: String?) {
         // Modo examen: sin píldora (queda registrada para revisarla al salir).
         guard !ExamMode.shared.shouldMute(title) else { return }
+        guard isBlocked?() != true else { return }
+        snoozeWork?.cancel()
         gen += 1
         let g = gen
         hideWork?.cancel()
@@ -104,6 +112,18 @@ final class AgentToastState: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + secs, execute: w)
     }
 
+    /// Posponer: oculta y vuelve a mostrar tras `seconds`.
+    func snooze(_ seconds: TimeInterval) {
+        let t = title, s = subtitle, c = colorHex
+        hideNow()
+        snoozeWork?.cancel()
+        let w = DispatchWorkItem { [weak self] in
+            self?.announce(title: t, subtitle: s, colorHex: c)
+        }
+        snoozeWork = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: w)
+    }
+
     func hideNow() {
         gen += 1
         hideWork?.cancel()
@@ -111,20 +131,31 @@ final class AgentToastState: ObservableObject {
     }
 }
 
-/// Una ventana de aviso por pantalla con notch, siempre click-through.
-/// Misma posición que el aviso de música: salen de uno en uno (cola).
+/// Una ventana de aviso por pantalla con notch. Click-through salvo
+/// mientras está visible (el botón de posponer necesita clics).
 final class AgentToastController {
     let state = AgentToastState()
     private var panels: [NSPanel] = []
+    private var cancellables = Set<AnyCancellable>()
     /// Para no pisar el panel principal cuando está abierto.
     var isPanelVisible: (() -> Bool)?
 
     func rebuild(notches: [ScreenNotch]) {
+        state.isBlocked = { [weak self] in self?.isPanelVisible?() == true }
         rebuildToastPanels(&panels, notches: notches, tag: "AGENTTOAST") { frame in
             let p = makeToastPanel(frame: frame)
-            p.contentView = NSHostingView(rootView: AgentToastView(state: state))
+            p.contentView = NSHostingView(rootView: AgentToastView(state: state) { [weak self] secs in
+                self?.state.snooze(secs)
+            })
             return p
         }
+        cancellables.removeAll()
+        state.$visible
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] visible in
+                self?.panels.forEach { $0.ignoresMouseEvents = !visible }
+            }
+            .store(in: &cancellables)
     }
 
     func show(session: AgentSession) {

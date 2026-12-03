@@ -48,6 +48,8 @@ struct NotchRootView: View {
     @State private var selectedTitle = "shelf"
     /// Bocadillo por polling (las tracking areas no llegan aquí).
     @ObservedObject private var navHover = NotchContext.shared.navHover
+    /// Paleta de comandos (⌘K).
+    @StateObject private var palette = CommandPaletteStore()
     /// Altura mostrada del área de contenido (se anima a mano: si se
     /// usara withAnimation, la ventana saltaría al final de golpe).
     @State private var shownHeight: CGFloat = 300
@@ -259,6 +261,73 @@ struct NotchRootView: View {
         guard key != NotchRootView.lastNavLog else { return }
         NotchRootView.lastNavLog = key
         fputs("NOTCH-NAV \(key) n=\(frames.count) \(xs)\n", stderr)
+    }
+
+    /// Comandos de la paleta (⌘K): navegación + acciones.
+    private func paletteCommands() -> [CommandItem] {
+        var items: [CommandItem] = []
+        for tab in visibleTabs {
+            let id = tab.title
+            let tabId = NotchTab(rawValue: id)
+            items.append(CommandItem(
+                id: "tab.\(id)",
+                title: tabId?.title ?? id,
+                subtitle: tr("cmd.section.nav"),
+                icon: tabId?.icon ?? "square.grid.2x2",
+                section: "nav",
+                keywords: [id, tabId?.title ?? ""],
+                action: {
+                    withAnimation(.snappy(duration: 0.22)) { selectedTitle = id }
+                }
+            ))
+        }
+        items.append(CommandItem(
+            id: "act.settings", title: tr("cmd.openSettings"), subtitle: "⌘,",
+            icon: "gearshape.fill", section: "actions", keywords: ["settings", "ajustes", "preferencias"],
+            action: { SettingsWindowController.shared.show() }
+        ))
+        items.append(CommandItem(
+            id: "act.palette", title: tr("cmd.title"), subtitle: "⌘K",
+            icon: "command", section: "actions", keywords: ["command", "palette", "buscar"],
+            action: { palette.open() }
+        ))
+        items.append(CommandItem(
+            id: "act.exam", title: tr("cmd.toggleExam"), subtitle: tr("focus.exam"),
+            icon: "moon.fill", section: "actions", keywords: ["exam", "examen", "focus", "silencio"],
+            action: { ExamMode.shared.toggle() }
+        ))
+        items.append(CommandItem(
+            id: "act.timer", title: tr("cmd.startTimer"), subtitle: tr("focus.timer"),
+            icon: "timer", section: "actions", keywords: ["timer", "pomodoro", "focus"],
+            action: {
+                let t = NotchContext.shared.focusTimer
+                if !t.running { t.start() } else if t.paused { t.resume() } else { t.pause() }
+            }
+        ))
+        items.append(CommandItem(
+            id: "act.awake", title: tr("cmd.toggleAwake"), subtitle: tr("focus.awake"),
+            icon: "sun.max.fill", section: "actions", keywords: ["awake", "caffeinate", "sleep", "dormir"],
+            action: {
+                let a = NotchContext.shared.awake
+                if a.active { a.stop() } else { a.set("forever") }
+            }
+        ))
+        items.append(CommandItem(
+            id: "act.clipboard", title: tr("cmd.toggleClipboard"), subtitle: tr("clip.title"),
+            icon: "clipboard.fill", section: "actions", keywords: ["clipboard", "portapapeles", "copiar", "paste"],
+            action: { ClipPopupCenter.shared.toggle(store: NotchContext.shared.clips) }
+        ))
+        items.append(CommandItem(
+            id: "act.refresh", title: tr("cmd.refresh"), subtitle: "",
+            icon: "arrow.clockwise", section: "actions", keywords: ["refresh", "actualizar", "agents"],
+            action: { NotificationCenter.default.post(name: .notchRefreshAgents, object: nil) }
+        ))
+        items.append(CommandItem(
+            id: "act.update", title: tr("cmd.checkUpdate"), subtitle: "",
+            icon: "arrow.triangle.2.circlepath", section: "actions", keywords: ["update", "actualizar", "github", "version"],
+            action: { NotificationCenter.default.post(name: .notchCheckUpdate, object: nil) }
+        ))
+        return items
     }
 
     var body: some View {
@@ -479,6 +548,30 @@ struct NotchRootView: View {
                 }
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .notchToggleCommandPalette)) { _ in
+            palette.toggle()
+        }
+        .overlay(alignment: .top) {
+            if palette.isOpen {
+                ZStack(alignment: .top) {
+                    Color.black.opacity(0.001)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .contentShape(Rectangle())
+                        .onTapGesture { palette.close() }
+                    CommandPaletteView(store: palette, items: paletteCommands())
+                        .padding(.top, 52)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
+            }
+        }
+        .animation(.snappy(duration: 0.2), value: palette.isOpen)
+        // ⌘K abre/cierra la paleta cuando el panel tiene el foco.
+        .background(
+            Button("") { palette.toggle() }
+                .keyboardShortcut("k", modifiers: .command)
+                .hidden()
+        )
         // Como Lumio: vidrio oscuro siempre, de día y de noche.
         .environment(\.colorScheme, .dark)
         // Sin anillo de foco alrededor del panel entero: al pinchar,

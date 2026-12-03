@@ -50,6 +50,7 @@ enum MiniTabs {
                 (title: NotchTab.agenda.rawValue, view: AnyView(AgendaView())),
                 (title: NotchTab.launcher.rawValue, view: AnyView(LauncherView())),
                 (title: NotchTab.terminal.rawValue, view: AnyView(TerminalTabView())),
+                (title: NotchTab.servers.rawValue, view: AnyView(ServersView())),
                 (title: NotchTab.activity.rawValue, view: AnyView(ActivityView())),
                 (title: NotchTab.agents.rawValue, view: AnyView(AgentsView(store: store))),
                 (title: NotchTab.music.rawValue, view: AnyView(MusicView(store: ctx.music))),

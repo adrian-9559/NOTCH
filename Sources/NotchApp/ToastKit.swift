@@ -16,29 +16,20 @@ let toastPillSize = NSSize(width: 340, height: 64)
 /// Casco de las píldora de aviso: GeometryReader + ZStack anclado arriba
 /// + transición de entrada + animación.
 ///
-/// Los cinco avisos repetían exactamente este esqueleto; solo
-/// cambiaba si la píldora era pulsable y alguna condición extra
-/// (p. ej. la canción sin título).
+/// Contenedor puro: cada aviso decide si es pulsable y qué acciones
+/// lleva dentro (p. ej. snooze). Así se pueden meter botones dentro
+/// sin el conflicto de botón-dentro-de-botón.
 struct ToastShell<Content: View>: View {
     /// ¿Se muestra la píldora?
     let visible: Bool
-    /// Si hay `onTap`, la píldora se vuelve un botón (espera y
-    /// recordatorio: responden al clic).
-    var onTap: (() -> Void)?
     @ViewBuilder var content: () -> Content
 
     var body: some View {
         GeometryReader { geo in
             ZStack(alignment: .top) {
                 if visible {
-                    if let onTap {
-                        Button(action: onTap) { content() }
-                            .buttonStyle(.plain)
-                            .transition(.move(edge: .top).combined(with: .opacity))
-                    } else {
-                        content()
-                            .transition(.move(edge: .top).combined(with: .opacity))
-                    }
+                    content()
+                        .transition(.move(edge: .top).combined(with: .opacity))
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
@@ -85,6 +76,32 @@ struct ToastGlass: View {
         .overlay(shape.stroke(Color.white.opacity(0.1), lineWidth: 1))
         .shadow(radius: 16)
         .liquidGlass(settings.liquidGlass, radius: 18)
+    }
+}
+
+/// Botón de posponer: menú compacto con 5 min, 30 min y 1 h.
+/// Vive dentro de la píldora; el panel ya acepta clics mientras
+/// la píldora está visible.
+struct ToastSnoozeButton: View {
+    var tint: Color = .white
+    var onSnooze: (TimeInterval) -> Void
+
+    var body: some View {
+        Menu {
+            Button(tr("toast.snooze5"))  { onSnooze(5 * 60) }
+            Button(tr("toast.snooze30")) { onSnooze(30 * 60) }
+            Button(tr("toast.snooze60")) { onSnooze(60 * 60) }
+        } label: {
+            Image(systemName: "clock.arrow.circlepath")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(tint.opacity(0.75))
+                .frame(width: 22, height: 22)
+                .background(Circle().fill(Color.white.opacity(0.10)))
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help(tr("toast.snooze"))
     }
 }
 
