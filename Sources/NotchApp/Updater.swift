@@ -9,7 +9,7 @@ import Foundation
 /// continuo» en docs/DEVELOPER.md) y hay que añadir su entrada en
 /// `NotchNews.releases`.
 enum AppVersion {
-    static let current = "v1.5.0"
+    static let current = "v1.5.1"
 }
 
 /// Comprueba y aplica actualizaciones desde GitHub.
