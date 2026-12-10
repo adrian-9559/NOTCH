@@ -264,26 +264,92 @@ final class DeliveryStore: ObservableObject {
 final class LocationService: NSObject, ObservableObject, CLLocationManagerDelegate {
     @Published private(set) var coord: CLLocationCoordinate2D?
     @Published private(set) var denied = false
+    /// Un solo gestor: la caché `location` (y el delegate) solo
+    /// sobreviven si se reutiliza — con uno por llamada, el refresco
+    /// silencioso nunca tenía nada cachado y pedía fix cada vez.
     private var manager: CLLocationManager?
     private var oneShot: ((CLLocationCoordinate2D?) -> Void)?
+    /// Generación de la espera silenciosa (para cancelar el tope si
+    /// llega el estado o empieza otra consulta).
+    private var resolveGen = 0
 
-    func requestOnce(_ done: @escaping (CLLocationCoordinate2D?) -> Void) {
+    private func ensure() -> CLLocationManager {
+        if let existing = manager { return existing }
         let m = CLLocationManager()
         m.delegate = self
+        m.desiredAccuracy = kCLLocationAccuracyHundredMeters // basta para el parte
         manager = m
-        oneShot = done
-        denied = false
-        m.requestWhenInUseAuthorization()
-        // Si ya estaba autorizado, arranca directo.
-        if m.authorizationStatus == .authorized || m.authorizationStatus == .authorizedAlways {
-            m.requestLocation()
+        return m
+    }
+
+    /// Coordenada actual del Mac.
+    /// - `maxAge`: si la caché es más reciente que esto, se usa sin
+    ///   gastar un fix (0 = siempre fresco).
+    /// - `prompt = false`: NUNCA pide permiso (refresco silencioso);
+    ///   si todavía no se ha decidido, devuelve `nil`.
+    func resolve(maxAge: TimeInterval, prompt: Bool,
+                 done: @escaping (CLLocationCoordinate2D?) -> Void) {
+        let m = ensure()
+        // Se lee UNA vez: el primer acceso puede devolver todavía
+        // `.notDetermined` mientras llega el estado de TCC, y el log
+        // debe coincidir con la rama que se ejecuta.
+        let status = m.authorizationStatus
+        fputs("NOTCH-LOC estado=\(status.rawValue) prompt=\(prompt) maxAge=\(Int(maxAge))\n", stderr)
+        switch status {
+        case .denied, .restricted:
+            denied = true
+            fputs("NOTCH-LOC → sin permiso\n", stderr)
+            done(nil)
+        case .notDetermined:
+            if prompt {
+                denied = false
+                oneShot = done
+                fputs("NOTCH-LOC → pidiendo permiso\n", stderr)
+                m.requestWhenInUseAuthorization()
+            } else {
+                // Refresco silencioso con permiso AÚN POR LEER: el
+                // primer acceso puede devolver `.notDetermined` aunque
+                // TCC ya lo tenga concedido, y el estado real llega en
+                // el callback del delegate. Se espera1,5 s y, si no,
+                // respaldo (sin pedir nada nunca).
+                fputs("NOTCH-LOC → pendiente, esperando estado\n", stderr)
+                resolveGen += 1
+                let gen = resolveGen
+                oneShot = done
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                    guard let self, self.resolveGen == gen, self.oneShot != nil else { return }
+                    self.oneShot = nil
+                    fputs("NOTCH-LOC → sin respuesta, respaldo\n", stderr)
+                    done(nil)
+                }
+            }
+        case .authorized, .authorizedAlways:
+            if let l = m.location, Date().timeIntervalSince(l.timestamp) <= maxAge {
+                coord = l.coordinate
+                fputs("NOTCH-LOC → caché age=\(Int(Date().timeIntervalSince(l.timestamp)))s\n", stderr)
+                done(l.coordinate)
+            } else {
+                fputs("NOTCH-LOC → pidiendo fix fresco\n", stderr)
+                oneShot = done
+                m.requestLocation()
+            }
+        @unknown default:
+            done(nil)
         }
+    }
+
+    /// Fix fresco con consentimiento (botón «Mi ubicación»).
+    func requestOnce(_ done: @escaping (CLLocationCoordinate2D?) -> Void) {
+        resolve(maxAge: 0, prompt: true, done: done)
     }
 
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         switch manager.authorizationStatus {
         case .authorized, .authorizedAlways:
-            manager.requestLocation()
+            denied = false
+            // Si había una petición pendiente (permiso recién dado),
+            // el fix llega por `didUpdateLocations` y usa `oneShot`.
+            if oneShot != nil { manager.requestLocation() }
         case .denied, .restricted:
             denied = true
             oneShot?(nil)
@@ -294,9 +360,9 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        if let c = locations.last?.coordinate {
-            coord = c
-            oneShot?(c)
+        if let l = locations.last {
+            coord = l.coordinate
+            oneShot?(l.coordinate)
         } else {
             oneShot?(nil)
         }
@@ -304,7 +370,12 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
     }
 
     func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
-        denied = true
+        // Solo el rechazo explícito marca «denegado»: un error
+        // transitorio (`.locationUnknown`) no debe tumbar la ubicación.
+        if let e = error as? CLError {
+            fputs("NOTCH-LOC error=\(e.code.rawValue)\n", stderr)
+            if e.code == .denied { denied = true }
+        }
         oneShot?(nil)
         oneShot = nil
     }
@@ -344,6 +415,7 @@ final class WeatherStore: ObservableObject {
     private let loc = LocationService()
     private var timer: Timer?
     private var refreshTimer: Timer?
+    private var cancellables = Set<AnyCancellable>()
     private static let placesKey = "notchWeatherPlaces"
 
     private init() {
@@ -354,15 +426,34 @@ final class WeatherStore: ObservableObject {
         refreshTimer = Timer.scheduledTimer(withTimeInterval: 900, repeats: true) { [weak self] _ in
             self?.silentRefresh()
         }
+        // Activar «Ubicación» en Ajustes hace que el parte pase a
+        // seguirla (salvo que el usuario hubiera elegido una ciudad).
+        NotchSettings.shared.$useLocation
+            .dropFirst()
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] on in
+                guard on, let self else { return }
+                fputs("NOTCH-LOC uso-ubicacion=on sigue=\(self.followsLocation)\n", stderr)
+                if self.followsLocation || self.savedLat == nil {
+                    self.refreshLocation(prompt: true)
+                }
+            }
+            .store(in: &cancellables)
     }
 
-    /// Recarga el parte sin tocar permisos: ciudad guardada y, si no,
-    /// respaldo por zona horaria (así el notch nunca queda sin datos).
+    /// Refresco silencioso (cada15 min y al arrancar). Si el parte
+    /// viene de la ubicación del Mac, se vuelve a pedir la ubicación
+    /// ACTUAL — nunca con permiso nuevo (ya concedido) — para que el
+    /// clima siga al Mac cuando te mueves. Si no, ciudad guardada y,
+    /// si no, respaldo por zona horaria.
     func silentRefresh() {
-        if let lat = savedLat,
-           let lon = UserDefaults.standard.object(forKey: "notchWeatherLon") as? Double {
-            let city = UserDefaults.standard.string(forKey: "notchWeatherCity") ?? ""
-            fetch(lat: lat, lon: lon, place: city)
+        if followsLocation, NotchSettings.shared.useLocation {
+            refreshLocation(prompt: false)
+            return
+        }
+        if let lat = savedLat, let lon = savedLon {
+            fetch(lat: lat, lon: lon, place: savedCity)
             return
         }
         _ = tzFallbackFetch()
@@ -370,6 +461,77 @@ final class WeatherStore: ObservableObject {
 
     private var savedLat: Double? {
         UserDefaults.standard.object(forKey: "notchWeatherLat") as? Double
+    }
+
+    private var savedLon: Double? {
+        UserDefaults.standard.object(forKey: "notchWeatherLon") as? Double
+    }
+
+    private var savedCity: String {
+        UserDefaults.standard.string(forKey: "notchWeatherCity") ?? ""
+    }
+
+    /// ¿El parte viene de la ubicación del Mac (y hay que seguirla)?
+    /// Se pone a `true` al usar la ubicación y a `false` al elegir
+    /// ciudad (buscador o chip), así cada origen es inequívoco.
+    ///
+    /// Sin marca (usuarios antiguos, la clave es nueva): vale lo que
+    /// diga el ajuste «Ubicación» — que es justo lo que significa
+    /// `notchUseLocation`. En cuanto se elija una ciudad a mano, la
+    /// marca pasa a `false` y ahí se queda.
+    private static let fromLocKey = "notchWeatherFromLoc"
+
+    var followsLocation: Bool {
+        if let v = UserDefaults.standard.object(forKey: Self.fromLocKey) as? Bool { return v }
+        return NotchSettings.shared.useLocation
+    }
+
+    private func setFollowsLocation(_ on: Bool) {
+        UserDefaults.standard.set(on, forKey: Self.fromLocKey)
+        fputs("NOTCH-LOC sigue=\(on)\n", stderr)
+    }
+
+    /// Pide la ubicación del Mac y recarga el parte con ella.
+    /// `prompt = false` es el refresco automático: jamás dispara el
+    /// diálogo de permisos (si aún no se decidió, no hace nada).
+    private func refreshLocation(prompt: Bool) {
+        loading = true
+        error = false
+        loc.resolve(maxAge: prompt ? 0 : 600, prompt: prompt) { [weak self] c in
+            guard let self else { return }
+            guard let c else {
+                fputs("NOTCH-LOC sin ubicación → respaldo\n", stderr)
+                DispatchQueue.main.async {
+                    // Sin ubicación: lo último que se sabía o zona horaria.
+                    if self.followsLocation, let lat = self.savedLat, let lon = self.savedLon {
+                        self.fetch(lat: lat, lon: lon, place: self.savedCity)
+                    } else if !self.tzFallbackFetch() {
+                        self.loading = false
+                        self.error = self.temp == nil
+                    }
+                }
+                return
+            }
+            fputs("NOTCH-LOC fix lat=\(String(format: "%.5f", c.latitude)) lon=\(String(format: "%.5f", c.longitude)) prompt=\(prompt)\n", stderr)
+            self.applyLocation(c)
+        }
+    }
+
+    /// Guarda la ubicación y recarga. El geocodificado inverso solo se
+    /// pide si se MOVió (o no hay nombre): CLGeocoder tiene límite de
+    /// peticiones y renovar el nombre en cada refresco lo agotaría.
+    private func applyLocation(_ c: CLLocationCoordinate2D) {
+        let moved = abs(c.latitude - (savedLat ?? 999)) > 0.03
+            || abs(c.longitude - (savedLon ?? 999)) > 0.03
+        let name = savedCity
+        guard moved || name.isEmpty else {
+            fetch(lat: c.latitude, lon: c.longitude, place: name, save: true, fromLoc: true)
+            return
+        }
+        reverseName(lat: c.latitude, lon: c.longitude) { [weak self] n in
+            self?.fetch(lat: c.latitude, lon: c.longitude,
+                        place: n.isEmpty ? name : n, save: true, fromLoc: true)
+        }
     }
 
     func startClock() {
@@ -390,12 +552,18 @@ final class WeatherStore: ObservableObject {
         return nowTick.addingTimeInterval(TimeInterval(off))
     }
 
-    /// Entrada: ciudad guardada, si no ubicación (con consentimiento).
+    /// Entrada: sigue la ubicación del Mac (pide permiso si falta),
+    /// si no, ciudad guardada y, en su defecto, ubicación o zona
+    /// horaria.
     func loadDefault() {
-        if let lat = savedLat,
-           let lon = UserDefaults.standard.object(forKey: "notchWeatherLon") as? Double {
-            let city = UserDefaults.standard.string(forKey: "notchWeatherCity") ?? ""
-            fetch(lat: lat, lon: lon, place: city)
+        // Siguiendo la ubicación: aquí SÍ se pide permiso si falta
+        // (es el gesto del usuario al abrir la pestaña Tiempo).
+        if followsLocation, NotchSettings.shared.useLocation {
+            refreshLocation(prompt: true)
+            return
+        }
+        if let lat = savedLat, let lon = savedLon {
+            fetch(lat: lat, lon: lon, place: savedCity)
             return
         }
         guard NotchSettings.shared.useLocation else {
@@ -409,9 +577,9 @@ final class WeatherStore: ObservableObject {
             if !tzFallbackFetch() { error = true }
             return
         }
-        // Automático: la primera vez macOS pide el consentimiento de
-        // ubicación; si se deniega, respaldo por zona horaria.
-        useCurrentLocation()
+        // Primera vez: macOS pide el consentimiento de ubicación; si
+        // se deniega, respaldo por zona horaria.
+        refreshLocation(prompt: true)
     }
 
     /// Respaldo por zona horaria: ciudades por IANA para que el notch
@@ -492,28 +660,14 @@ final class WeatherStore: ObservableObject {
     }
 
     func usePlace(_ p: WeatherPlace) {
-        fetch(lat: p.la, lon: p.lo, place: p.n)
+        // Elegir una ciudad deja de seguir la ubicación (y se queda
+        // guardada, para que el refresco no vuelva a saltar).
+        fetch(lat: p.la, lon: p.lo, place: p.n, save: true, fromLoc: false)
     }
 
+    /// Botón «Mi ubicación»: fix fresco con consentimiento.
     func useCurrentLocation() {
-        loading = true
-        error = false
-        loc.requestOnce { [weak self] c in
-            guard let self else { return }
-            guard let c else {
-                DispatchQueue.main.async {
-                    self.loading = false
-                    // Sin ubicación (denegada): respaldo por zona.
-                    if !self.tzFallbackFetch() {
-                        self.error = self.place.isEmpty && self.temp == nil
-                    }
-                }
-                return
-            }
-            self.reverseName(lat: c.latitude, lon: c.longitude) { name in
-                self.fetch(lat: c.latitude, lon: c.longitude, place: name, save: true)
-            }
-        }
+        refreshLocation(prompt: true)
     }
 
     func searchCity(_ name: String) {
@@ -532,7 +686,8 @@ final class WeatherStore: ObservableObject {
             DispatchQueue.main.async {
                 self.rememberPlace(name: label, lat: c.latitude, lon: c.longitude)
             }
-            self.fetch(lat: c.latitude, lon: c.longitude, place: label, save: true)
+            // Ciudad escrita a mano: deja de seguir la ubicación.
+            self.fetch(lat: c.latitude, lon: c.longitude, place: label, save: true, fromLoc: false)
         }
     }
 
@@ -542,7 +697,8 @@ final class WeatherStore: ObservableObject {
         }
     }
 
-    private func fetch(lat: Double, lon: Double, place: String, save: Bool = false) {
+    private func fetch(lat: Double, lon: Double, place: String,
+                       save: Bool = false, fromLoc: Bool = false) {
         loading = true
         error = false
         var comps = URLComponents(string: "https://api.open-meteo.com/v1/forecast")
@@ -614,6 +770,9 @@ final class WeatherStore: ObservableObject {
                     UserDefaults.standard.set(lat, forKey: "notchWeatherLat")
                     UserDefaults.standard.set(lon, forKey: "notchWeatherLon")
                     UserDefaults.standard.set(place, forKey: "notchWeatherCity")
+                    // De dónde sale el parte: la ubicación del Mac hay
+                    // que seguirla; una ciudad elegida, no.
+                    self.setFollowsLocation(fromLoc)
                 }
             }
         }.resume()
@@ -766,7 +925,14 @@ struct WeatherView: View {
                         .frame(width: 30, height: 30)
                 }
                 .buttonStyle(NotchGhostButton(size: .small, tint: settings.accent))
-                .help(tr("wthr.useLoc"))
+                // Borde de acento mientras siga la ubicación del Mac.
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(store.followsLocation
+                                ? settings.accent.opacity(0.65) : .clear,
+                                lineWidth: 1)
+                )
+                .help(store.followsLocation ? tr("wthr.locFollow") : tr("wthr.useLoc"))
                 .disabled(!settings.useLocation)
             }
             // Lugares predeterminados: toca para cambiar, ✕ para quitar.
@@ -824,7 +990,10 @@ struct WeatherView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         if !store.place.isEmpty {
                             HStack(spacing: 4) {
-                                Image(systemName: "mappin.circle.fill")
+                                // Chincheta = ciudad elegida; flecha =
+                                // sigue la ubicación del Mac.
+                                Image(systemName: store.followsLocation
+                                      ? "location.fill" : "mappin.circle.fill")
                                     .font(.system(size: 10))
                                     .foregroundStyle(tint)
                                 Text(store.place)
