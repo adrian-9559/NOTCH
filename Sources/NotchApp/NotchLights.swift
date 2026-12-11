@@ -12,8 +12,8 @@ struct NotchLightsView: View {
     @ObservedObject private var music = NotchContext.shared.music
     /// Para re-renderizar al cambiar Liquid Glass en Ajustes.
     @ObservedObject private var settings = NotchSettings.shared
-    /// Alto de la píldora: el del notch físico (37,5 pt) para que no
-    /// sobresalga por debajo del corte de Apple.
+    /// Alto de la píldora: el del notch físico +1 mm, para que el
+    /// cierre cuelgue un milímetro por debajo del corte de Apple.
     var height: CGFloat = 40
     var onTap: () -> Void = {}
 
@@ -162,13 +162,14 @@ final class NotchLightsController {
             // arriba). OJO: el corte físico del notch (x856–1064 aquí)
             // no tiene píxeles — por eso la temperatura va a la
             // DERECHA (fuera del recorte) y el centro queda libre.
-            // La altura NUNCA supera la del notch físico (37,5 pt):
-            // con 40 fijos la píldora sobresalía 2,5 pt por debajo
-            // del corte de Apple. Se le resta solo un pelín (0,5 pt)
-            // para que siga MÁS BAJA que el corte; el borde superior
-            // queda clavado al de la pantalla (y = maxY =1243 aquí).
+            // 1 mm MÁS BAJO (72/25,4 pt = 2,83 pt): el borde inferior
+            // de la tira queda 1 mm por debajo del corte físico del
+            // notch, y el superior sigue clavado al tope de la
+            // pantalla (y = maxY =1243 aquí) — bajar la pieza entera
+            // dejaría un hueco de la barra de menús encima.
             let w: CGFloat = 300
-            let h = min(40, n.height - 0.5)
+            let mm = CGFloat(72) / 25.4
+            let h = n.height + mm
             stripTop = n.maxY
             let frame = NSRect(x: n.midX - w / 2, y: n.maxY - h, width: w, height: h)
             weatherPanels.append(makeStripPanel(frame: frame, height: h))
@@ -336,8 +337,8 @@ struct NotchWeatherStripView: View {
     /// Para re-renderizar al cambiar ºC/ºF en Ajustes (fmtTemp lee
     /// NotchSettings.shared).
     @ObservedObject private var settings = NotchSettings.shared
-    /// Alto de la tira: el del notch físico (37,5 pt) para que no
-    /// sobresalga por debajo del corte de Apple.
+    /// Alto de la tira: el del notch físico +1 mm (el cierre cuelga
+    /// un milímetro por debajo del corte; arriba, al tope de pantalla).
     var height: CGFloat = 40
 
     var body: some View {

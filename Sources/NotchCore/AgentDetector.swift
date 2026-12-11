@@ -308,12 +308,16 @@ public struct SystemSnapshot: Sendable {
     }
 }
 
+/// Flag de diagnóstico de rendimiento: se evalúa UNA vez.
+/// (`ProcessInfo.processInfo.environment` reconstruye el diccionario
+/// completo en cada acceso: ~0,05 ms × ~220 llamadas por pasada.)
+private let notchPerfLog = ProcessInfo.processInfo.environment["NOTCH_PERF"] != nil
+
 func expandSessionFiles(_ pattern: String) -> [SessionFile] {
+    guard notchPerfLog else { return expandSessionFilesInner(pattern) }
     let t0 = Date()
     let out = expandSessionFilesInner(pattern)
-    if ProcessInfo.processInfo.environment["NOTCH_PERF"] != nil {
-        fputs("NOTCH-FILES \(Int(Date().timeIntervalSince(t0) * 1000))ms n=\(out.count) \(pattern)\n", stderr)
-    }
+    fputs("NOTCH-FILES \(Int(Date().timeIntervalSince(t0) * 1000))ms n=\(out.count) \(pattern)\n", stderr)
     return out
 }
 
