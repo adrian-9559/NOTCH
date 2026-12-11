@@ -505,10 +505,45 @@ final class MusicStore: ObservableObject {
     }
 
     private func runOut(_ source: String) -> String? {
-        // Leer antes de esperar (evita deadlock si la salida crece):
-        // lo hace ya el helper compartido `runCapture`.
-        runCapture("/usr/bin/osascript", ["-e", source], trim: true)
+        // Escape hatch de diagnóstico: NOTCH_OSASCRIPT=1 fuerza el
+        // camino viejo (fork + osascript) para comparar CPU.
+        if ProcessInfo.processInfo.environment["NOTCH_OSASCRIPT"] != nil {
+            return runCapture("/usr/bin/osascript", ["-e", source], trim: true)
+        }
+        // AppleScript compilado UNA vez y ejecutado DENTRO del proceso.
+        // Medido: `osascript` fork+compilaba en cada llamada y costaba
+        // ~0,12 s de CPU (con el sondeo a0,5 s se comía ~10 % de CPU
+        // del Mac); NSAppleScript solo paga el Apple Event (~26 ms),
+        // unas4 veces menos, con el MISMO guion y el MISMO resultado.
+        // Si algo falla, se vuelve al camino de siempre (`osascript`).
+        Self.scriptLock.lock()
+        let script: NSAppleScript
+        if let cached = Self.scriptCache[source] {
+            script = cached
+        } else if let compiled = NSAppleScript(source: source) {
+            Self.scriptCache[source] = compiled
+            script = compiled
+        } else {
+            Self.scriptLock.unlock()
+            return runCapture("/usr/bin/osascript", ["-e", source], trim: true)
+        }
+        var err: NSDictionary?
+        let result = script.executeAndReturnError(&err)
+        Self.scriptLock.unlock()
+        if err != nil {
+            // Mismo criterio que `osascript` con código de salida ≠0.
+            return nil
+        }
+        // Igual que antes: la salida venía con final de línea, y con
+        // trim=true se recortaba (el guion puede no devolver cadena).
+        return (result.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     }
+
+    /// Guiones ya compilados por su fuente (solo Music/Spotify) y su
+    /// candado: NSAppleScript no es seguro usarlo desde dos hilos a la
+    /// vez, y los sondeos llegan desde la cola de utilidad.
+    private static let scriptLock = NSLock()
+    private static var scriptCache: [String: NSAppleScript] = [:]
 }
 
 /// Reproducción estilo Lumio: carátula con vinilo asomando, título en

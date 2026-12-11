@@ -30,14 +30,22 @@ public final class SessionStore: ObservableObject {
     /// Una pasada del motor. `engine.poll()` lanza `ps` y lee logs de
     /// los agentes: se ejecuta en background — en el hilo principal
     /// cada2 s producía tirones al usar el panel.
+    ///
+    /// Con `NOTCH_PERF=1` se loguea el desglose de cada pasada (ps,
+    /// detectores, auditoría) para orientar la optimización sin
+    /// instrumentar a mano.
     public func refresh() {
         guard !refreshing else { return }
         refreshing = true
+        let perf = ProcessInfo.processInfo.environment["NOTCH_PERF"] != nil
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
+            let t0 = Date()
             // Un solo `ps` para detectar Y auditar (sin lanzarlo dos veces).
             let snap = ProcessMonitor.snapshot()
+            let t1 = Date()
             let fresh = self.engine.poll(snapshot: snap)
+            let t2 = Date()
             self.onSnapshot?(snap)
             // ¿Quién de estos lo lanzó a ÉL? (los avisos solo salen
             // de los que el usuario puso a correr en una terminal).
@@ -45,6 +53,11 @@ public final class SessionStore: ObservableObject {
             // arbitrario entre instancias (TUI vs. daemon de fondo).
             let ok = Set(fresh.filter { ProcessMonitor.userLaunched(agent: $0.agent, in: snap) }
                 .map { Self.key($0) })
+            let t3 = Date()
+            if perf {
+                let ms: (Date, Date) -> Int = { Int(($1.timeIntervalSince($0)) * 1000) }
+                fputs("NOTCH-REFRESH ps=\(ms(t0, t1))ms poll=\(ms(t1, t2))ms audit=\(ms(t2, t3))ms n=\(fresh.count) procs=\(snap.processes.count)\n", stderr)
+            }
             DispatchQueue.main.async {
                 self.refreshing = false
                 self.apply(fresh, notifyOK: ok)

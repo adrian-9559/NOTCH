@@ -60,7 +60,7 @@ public enum ProcessMonitor {
             let ppid = Int32(parts[1]) ?? 0
             // Este Mac usa coma decimal en `ps` (locale es_ES): "5,5".
             let cpu = Double(parts[2].replacingOccurrences(of: ",", with: ".")) ?? 0
-            rows.append(LiveProcess(pid: pid, command: String(parts[3]).lowercased(), cpu: cpu, ppid: ppid))
+            rows.append(LiveProcess(pid: pid, command: String(parts[3]), cpu: cpu, ppid: ppid))
         }
         return SystemSnapshot(processes: rows)
     }
@@ -81,8 +81,10 @@ public enum ProcessMonitor {
     /// daemon de fondo: nunca.
     public static func userLaunched(pid: Int32?, in snap: SystemSnapshot) -> Bool {
         guard let pid, pid > 1 else { return false }
-        var byPid: [Int32: LiveProcess] = [:]
-        for p in snap.processes { byPid[p.pid] = p }
+        // El índice pid→proceso viene YA construido en el snapshot:
+        // reconstruirlo aquí (~700 inserts) por cada candidata costaba
+        // unos150 ms de CPU cada2 s.
+        let byPid = snap.byPid
         var seen = Set<Int32>()
         var cur = pid
         var hops = 0
@@ -90,7 +92,7 @@ public enum ProcessMonitor {
             // Sin dato del ancestro: no se puede DEMOSTRAR que lo
             // lanzó el usuario → se queda sin avisos (conservador).
             guard let p = byPid[cur] else { return false }
-            let cmd = p.command.lowercased()
+            let cmd = p.command // ya en minúsculas (ver LiveProcess)
             let first = cmd.split(separator: " ").first.map(String.init) ?? cmd
             var base = first.split(separator: "/").last.map(String.init) ?? first
             // Shell de login: el argv[0] viene como "-zsh" / "-bash".
@@ -113,10 +115,12 @@ public enum ProcessMonitor {
     public static func userLaunched(agent: AgentID, in snap: SystemSnapshot) -> Bool {
         guard let d = AllDetectors.all.first(where: { $0.agent == agent }) else { return false }
         return snap.processes.contains { p in
-            let cmd = p.command.lowercased()
+            let cmd = p.command // ya en minúsculas (ver LiveProcess)
             guard !d.processExclusions.contains(where: { cmd.contains($0) }) else { return false }
-            let first = cmd.split(separator: " ").first.map(String.init) ?? cmd
-            let base = first.split(separator: "/").last.map(String.init) ?? first
+            // `base` viene precalculado en el snapshot: partir el
+            // comando aquí costaba dos allocations por proceso y por
+            // sesión candidata (≈8.000 por pasada).
+            let base = p.base
             let hint = d.processHints.contains { cmd.contains($0) }
                 || d.processBasenames.contains { base == $0 }
             guard hint else { return false }
@@ -135,8 +139,17 @@ public final class MonitorEngine: Sendable {
     /// Una pasada: todos los agentes activos ahora mismo.
     public func poll(snapshot: SystemSnapshot? = nil) -> [AgentSession] {
         let snap = snapshot ?? ProcessMonitor.snapshot()
-        return detectors.flatMap { $0.detect(with: snap) }
-            .sorted { $0.agent.rawValue < $1.agent.rawValue }
+        let perf = ProcessInfo.processInfo.environment["NOTCH_PERF"] != nil
+        var out: [AgentSession] = []
+        out.reserveCapacity(detectors.count)
+        for d in detectors {
+            let t = Date()
+            out += d.detect(with: snap)
+            if perf {
+                fputs("NOTCH-DETECT \(d.agent.rawValue) \(Int(Date().timeIntervalSince(t) * 1000))ms\n", stderr)
+            }
+        }
+        return out.sorted { $0.agent.rawValue < $1.agent.rawValue }
     }
 
     /// Los que necesitan tu "yes" (waiting) primero, como el notch de Lumio.

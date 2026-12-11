@@ -21,17 +21,15 @@ public extension AgentDetector {
     var processBasenames: [String] { [] }
 
     func detect(with snapshot: SystemSnapshot) -> [AgentSession] {
-        // Basename del binario: primer token del comando, última barra.
-        func base(_ command: String) -> String {
-            let first = command.split(separator: " ").first.map(String.init) ?? command
-            return (first.split(separator: "/").last.map(String.init) ?? first).lowercased()
-        }
+        // `command` ya llega en minúsculas y `base` viene precalculado
+        // en el snapshot (ver LiveProcess): aquí no se convierte ni se
+        // divide nada — era el mayor costo de CPU de la pasada
+        // (~56.000 allocations cada2 s con16 detectores × ~700 procesos).
         let procs = snapshot.processes.filter { p in
-            let cmd = p.command.lowercased()
+            let cmd = p.command
             guard !processExclusions.contains(where: { cmd.contains($0) }) else { return false }
             if processHints.contains(where: { cmd.contains($0) }) { return true }
-            let b = base(cmd)
-            return processBasenames.contains { b == $0 }
+            return processBasenames.contains { p.base == $0 }
         }
         let files = sessionPaths.flatMap { expandSessionFiles($0) }
 
@@ -78,16 +76,11 @@ public extension AgentDetector {
         // trabajando, cada proceso es SU fila: se ven las conversaciones
         // por separado en lugar de una sola. Se ignoran los de
         // infraestructura (serve/daemon/--service).
-        func baseOf(_ command: String) -> String {
-            let first = command.split(separator: " ").first.map(String.init) ?? command
-            return (first.split(separator: "/").last.map(String.init) ?? first).lowercased()
-        }
         let infra = ["serve", "daemon", "--service"]
-        let primary = ranked.first.map { baseOf($0.command) } ?? ""
+        let primary = ranked.first.map { $0.base } ?? ""
         let instances = procs.filter { p in
-            let b = baseOf(p.command)
-            return !primary.isEmpty && b == primary
-                && !infra.contains { p.command.lowercased().contains($0) }
+            !primary.isEmpty && p.base == primary
+                && !infra.contains { p.command.contains($0) }
         }
         .sorted { $0.cpu > $1.cpu }
         let split = instances.count > 1 && status == .working
@@ -116,19 +109,58 @@ public extension AgentDetector {
         return Date().timeIntervalSince(d) < seconds
     }
 
+    /// Lee SOLO el final del fichero (últimos64 KB) en vez del
+    /// fichero entero: la pregunta está al final del log, y
+    /// `String(contentsOfFile:)` leía logs de decenas de MB — un
+    /// agente activo (OpenCode escribe su log a cada paso) costaba
+    /// ~530 ms por pasada de2 s. Devuelve nil si no es UTF-8 (mismo
+    /// criterio que antes: los .sqlite se descartan).
+    private static func tailOfFile(_ path: String, maxBytes: UInt64 = 65536) -> String? {
+        guard let fh = FileHandle(forReadingAtPath: path) else { return nil }
+        defer { try? fh.close() }
+        let size = fh.seekToEndOfFile()
+        let start = size > maxBytes ? size - maxBytes : 0
+        fh.seek(toFileOffset: start)
+        let data = fh.readDataToEndOfFile()
+        guard !data.isEmpty else { return "" }
+        if let s = String(data: data, encoding: .utf8) { return s }
+        // Cortado a mitad de un multibyte: se descartan los primeros
+        // bytes hasta que decodifique (máx.3 intentos).
+        for skip in 1..<min(4, data.count) {
+            if let s = String(data: data.dropFirst(skip), encoding: .utf8) { return s }
+        }
+        return nil
+    }
+
     /// Heurística "needs your yes": busca approval/permission en logs recientes.
     /// Devuelve la LÍNEA de la pregunta (no la ruta) para mostrarla tal cual.
+    ///
+    /// El resultado se cachea por RUTA + mtime (ver `NeedleCache`): el
+    /// log solo cambia al escribir, así que releer los mismos8 KB cada
+    ///2 s (hasta ~96 ficheros por pasada) era la mayor parte de la
+    /// latencia y de la CPU de `poll`.
     private func checkWaitingNeedle(in files: [SessionFile]) -> String? {
         let needles = ["approval", "permission", "waiting", "needs your", "allow?", "confirm", "yes/no", "[y/n]"]
         // Lo más nuevo primero EN GLOBAL (las rutas van en orden fijo y
         // la evidencia reciente podría quedar fuera del prefix).
         for f in files.sorted(by: { $0.mtime > $1.mtime }).prefix(6)
             where f.mtime.timeIntervalSinceNow > -300 {
-            guard let full = try? String(contentsOfFile: f.path, encoding: .utf8) else { continue }
+            let cached = NeedleCache.shared.lookup(path: f.path, mtime: f.mtime)
+            if cached.found {
+                // Mismo contenido: si ya se había encontrado la
+                // pregunta se devuelve; si no, al siguiente fichero.
+                if let hit = cached.hit { return hit }
+                continue
+            }
+            guard let full = Self.tailOfFile(f.path) else { continue }
             let raw = String(full.suffix(8000)) // la pregunta está al final
-            guard let r = needles.compactMap({ raw.range(of: $0, options: .caseInsensitive) })
-                .min(by: { $0.lowerBound < $1.lowerBound }) else { continue }
-            return Self.questionLine(around: r.lowerBound, in: raw) ?? "waiting: \(f.path)"
+            if let r = needles.compactMap({ raw.range(of: $0, options: .caseInsensitive) })
+                .min(by: { $0.lowerBound < $1.lowerBound }) {
+                let hit = Self.questionLine(around: r.lowerBound, in: raw) ?? "waiting: \(f.path)"
+                NeedleCache.shared.store(path: f.path, mtime: f.mtime, hit: hit)
+                return hit
+            }
+            NeedleCache.shared.store(path: f.path, mtime: f.mtime, hit: nil)
         }
         return nil
     }
@@ -152,6 +184,32 @@ public extension AgentDetector {
         guard !line.isEmpty else { return nil }
         if line.count > 160 { line = String(line.prefix(160)) + "…" }
         return line
+    }
+}
+
+// MARK: - Caché de la heurística "needs your yes"
+
+/// Resultado de la búsqueda en un log, cacheado por RUTA + mtime: si
+/// el fichero no se ha tocado, el contenido (y por tanto la respuesta)
+/// es el mismo, así que no hace falta releerlo. Compartida por todos
+/// los detectores (los caminos de sesión se solapan entre agentes).
+private final class NeedleCache {
+    static let shared = NeedleCache()
+    private struct Entry { let mtime: Date; let hit: String? }
+    private let lock = NSLock()
+    private var map: [String: Entry] = [:]
+
+    /// `found = false` → no está cacheado (hay que leer el fichero).
+    func lookup(path: String, mtime: Date) -> (found: Bool, hit: String?) {
+        lock.lock(); defer { lock.unlock() }
+        guard let e = map[path], e.mtime == mtime else { return (false, nil) }
+        return (true, e.hit)
+    }
+
+    func store(path: String, mtime: Date, hit: String?) {
+        lock.lock(); defer { lock.unlock() }
+        if map.count > 400 { map.removeAll() }
+        map[path] = Entry(mtime: mtime, hit: hit)
     }
 }
 
@@ -194,10 +252,32 @@ public struct LiveProcess: Sendable {
     /// Proceso padre (0 = desconocido): permite trazar QUIÉN lanzó
     /// un agente (shell del usuario vs. app de fondo).
     public var ppid: Int32
+    /// Comando del proceso SIEMPRE en minúsculas: los detectores solo
+    /// hacen `contains` sobre él, así que se convierte UNA vez al
+    /// crear la fila (antes cada detector lo volvía a convertir en los
+    /// ~700 procesos: ~11.000 copias por pasada).
     public var command: String
     public var cpu: Double
-    public init(pid: Int32, command: String, cpu: Double, ppid: Int32 = 0) {
-        self.pid = pid; self.ppid = ppid; self.command = command; self.cpu = cpu
+    /// Basename del binario (primer token → última barra →
+    /// minúsculas), precalculado UNA vez por snapshot: `detect` lo
+    /// recalculaba con `split` para cada proceso y cada detector
+    /// (~56.000 allocations por pasada de2 s).
+    public var base: String
+
+    public init(pid: Int32, command: String, cpu: Double, ppid: Int32 = 0, base: String? = nil) {
+        let cmd = command.lowercased()
+        self.pid = pid
+        self.ppid = ppid
+        self.command = cmd
+        self.cpu = cpu
+        self.base = base ?? Self.basename(of: cmd)
+    }
+
+    /// Primer token del comando → última componente de ruta →
+    /// minúsculas (misma heurística que usaban los detectores).
+    public static func basename(of command: String) -> String {
+        let first = command.split(separator: " ").first.map(String.init) ?? command
+        return (first.split(separator: "/").last.map(String.init) ?? first).lowercased()
     }
 }
 
@@ -209,16 +289,39 @@ public struct SessionFile: Sendable {
 public struct SystemSnapshot: Sendable {
     public var processes: [LiveProcess]
     public var now = Date()
+    /// Índice pid→proceso, construido UNA vez por snapshot. Lo usa
+    /// `userLaunched` para no rehacer el diccionario (unos700
+    /// inserts) en cada sesión candidata: eran ~150 ms de CPU cada
+    /// dos segundos.
+    public var byPid: [Int32: LiveProcess] = [:]
+
     public init(processes: [LiveProcess]) {
         self.processes = processes
+        var d: [Int32: LiveProcess] = [:]
+        d.reserveCapacity(processes.count)
+        for p in processes { d[p.pid] = p }
+        self.byPid = d
     }
     /// Compat: tuplas (command, pid, cpu) como las devuelve `ps`.
     public init(tuples: [(String, Int32, Double)]) {
-        self.processes = tuples.map { LiveProcess(pid: $0.1, command: $0.0, cpu: $0.2) }
+        self.init(processes: tuples.map { LiveProcess(pid: $0.1, command: $0.0, cpu: $0.2) })
     }
 }
 
+/// Flag de diagnóstico de rendimiento: se evalúa UNA vez.
+/// (`ProcessInfo.processInfo.environment` reconstruye el diccionario
+/// completo en cada acceso: ~0,05 ms × ~220 llamadas por pasada.)
+private let notchPerfLog = ProcessInfo.processInfo.environment["NOTCH_PERF"] != nil
+
 func expandSessionFiles(_ pattern: String) -> [SessionFile] {
+    guard notchPerfLog else { return expandSessionFilesInner(pattern) }
+    let t0 = Date()
+    let out = expandSessionFilesInner(pattern)
+    fputs("NOTCH-FILES \(Int(Date().timeIntervalSince(t0) * 1000))ms n=\(out.count) \(pattern)\n", stderr)
+    return out
+}
+
+private func expandSessionFilesInner(_ pattern: String) -> [SessionFile] {
     let expanded = (pattern as NSString).expandingTildeInPath
     let fm = FileManager.default
     var out: [SessionFile] = []
