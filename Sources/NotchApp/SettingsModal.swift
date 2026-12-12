@@ -2463,6 +2463,8 @@ private enum NotchNews {
     }
 
     static let releases: [Release] = [
+        Release(version: "v1.7.1", date: "12 dic 2026", bullets: [
+            "news.v171a", "news.v171b"]),
         Release(version: "v1.7.0", date: "12 dic 2026", bullets: [
             "news.v170a", "news.v170b", "news.v170c", "news.v170d"]),
         Release(version: "v1.6.4", date: "12 dic 2026", bullets: [

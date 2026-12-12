@@ -45,6 +45,9 @@ enum PermStep: String, CaseIterable, Identifiable {
         case .notifications: return "perm.notifDesc"
         }
     }
+
+    /// Por qué lo pedimos (texto junto a la simulación).
+    var whyKey: String { "perm.why.\(rawValue)" }
 }
 
 final class PermWizardStore: ObservableObject {
@@ -144,9 +147,12 @@ final class PermWizardStore: ObservableObject {
 
 /// Hoja del asistente: pasos con check, paso actual con Solicitar /
 /// Omitir, y cierre al terminar. La presenta Ajustes → Permisos.
+/// Siempre se puede cerrar (✕ arriba a la derecha y botón Cerrar al
+/// terminar): sin eso la hoja atrapaba al usuario.
 struct PermWizardView: View {
     @ObservedObject var store: PermWizardStore
     @ObservedObject private var settings = NotchSettings.shared
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -170,6 +176,16 @@ struct PermWizardView: View {
                     }
                 }
                 Spacer()
+                Button { dismiss() } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(Color.white.opacity(0.65))
+                        .frame(width: 26, height: 26)
+                        .background(Circle().fill(Color.white.opacity(0.07)))
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(tr("set.close"))
             }
             if store.done {
                 doneBody
@@ -223,6 +239,29 @@ struct PermWizardView: View {
                 .font(.caption2)
                 .foregroundStyle(Color.white.opacity(0.6))
                 .fixedSize(horizontal: false, vertical: true)
+            // Simulación animada de lo que habilita el permiso.
+            PermSimView(step: step, accent: settings.accent)
+            // Por qué lo pedimos.
+            HStack(alignment: .top, spacing: 6) {
+                Image(systemName: "questionmark.circle.fill")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(settings.accent.opacity(0.9))
+                    .padding(.top, 1)
+                Text(tr(step.whyKey))
+                    .font(.caption2)
+                    .foregroundStyle(Color.white.opacity(0.72))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(9)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(settings.accent.opacity(0.10))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .stroke(settings.accent.opacity(0.28), lineWidth: 1)
+            )
             HStack(spacing: 8) {
                 Button(tr("perm.request")) { store.requestCurrent() }
                     .buttonStyle(NotchPrimaryButton(size: .small, color: settings.accent))
@@ -256,6 +295,231 @@ struct PermWizardView: View {
                 .font(.caption2)
                 .foregroundStyle(Color.white.opacity(0.6))
                 .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Spacer()
+                Button(tr("perm.done")) { dismiss() }
+                    .buttonStyle(NotchPrimaryButton(size: .small, color: settings.accent))
+            }
+        }
+    }
+}
+
+// MARK: - Simulaciones animadas por permiso
+
+/// Escena animada que muestra EN LA VENTANA lo que habilita cada
+/// permiso (modo simulación, sin tocar nada real): la respuesta que
+/// vuela al agente, el doble toque detectado, el evento que entra en
+/// la agenda, el clima que sigue al Mac y el aviso que baja del
+/// notch. Animaciones en bucle, solo mientras la hoja está abierta.
+private struct PermSimView: View {
+    var step: PermStep
+    var accent: Color
+    @State private var go = false
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.black.opacity(0.4))
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(Color.white.opacity(0.09), lineWidth: 1)
+            sim
+                .padding(.horizontal, 12).padding(.vertical, 10)
+        }
+        .frame(height: 104)
+        .onAppear { go = true }
+    }
+
+    @ViewBuilder
+    private var sim: some View {
+        switch step {
+        case .accessibility: axSim
+        case .inputMonitoring: inputSim
+        case .calendar: calSim
+        case .location: locSim
+        case .notifications: notifSim
+        }
+    }
+
+    /// Accesibilidad: la respuesta ("sí, continúa") vuela de la
+    /// píldora al agente y este reanuda (spinner → check).
+    private var axSim: some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(verbatim: "$ opencode")
+                    .font(.notchMono(8))
+                    .foregroundStyle(Color.white.opacity(0.5))
+                HStack(spacing: 3) {
+                    Image(systemName: go ? "checkmark.circle.fill" : "arrow.clockwise")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(go ? Color(hex: "2FBF71") : .orange)
+                        .animation(.easeInOut(duration: 0.4).delay(1.2), value: go)
+                    Text(go ? "working…" : "waiting…")
+                        .font(.notchMono(8))
+                        .foregroundStyle(Color.white.opacity(0.7))
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Text(verbatim: "sí")
+                .font(.notchMono(9))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 8).padding(.vertical, 3)
+                .background(Capsule().fill(accent))
+                .offset(x: go ? 26 : -26)
+                .animation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true), value: go)
+            Image(systemName: "paperplane.fill")
+                .font(.system(size: 11))
+                .foregroundStyle(accent)
+        }
+    }
+
+    /// Input Monitoring: la tecla late y la onda del doble toque la
+    /// rodea dos veces (K ×2).
+    private var inputSim: some View {
+        HStack(spacing: 10) {
+            ZStack {
+                ForEach(0..<2, id: \.self) { i in
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .stroke(accent.opacity(0.7), lineWidth: 1.5)
+                        .frame(width: 30, height: 30)
+                        .scaleEffect(go ? 1.7 : 1)
+                        .opacity(go ? 0 : 0.8)
+                        .animation(.easeOut(duration: 1.2).repeatForever(autoreverses: false).delay(Double(i) * 0.6), value: go)
+                }
+                Text(verbatim: "K")
+                    .font(.notchMono(13))
+                    .foregroundStyle(.white)
+                    .frame(width: 30, height: 30)
+                    .background(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .fill(Color.white.opacity(0.12))
+                    )
+                    .scaleEffect(go ? 1.08 : 1)
+                    .animation(.easeInOut(duration: 0.6).repeatForever(autoreverses: true), value: go)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: "×2  0,35 s")
+                    .font(.notchMono(10))
+                    .foregroundStyle(accent)
+                Text(tr("set.hkGlobalSub"))
+                    .font(.caption2)
+                    .foregroundStyle(Color.white.opacity(0.55))
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer()
+        }
+    }
+
+    /// Calendario: los puntos caen en la mini-agenda y la tarea del
+    /// día se marca.
+    private var calSim: some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 3) {
+                ForEach(0..<7, id: \.self) { i in
+                    Circle()
+                        .fill(i == 2 || i == 5 ? accent : Color.white.opacity(0.18))
+                        .frame(width: 7, height: 7)
+                        .scaleEffect(go && (i == 2 || i == 5) ? [1.0, 1.5, 1.0][i % 3] : 1)
+                        .animation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true).delay(Double(i) * 0.12), value: go)
+                }
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 4) {
+                    Image(systemName: go ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(go ? Color(hex: "2FBF71") : Color.white.opacity(0.4))
+                        .animation(.easeInOut(duration: 0.5).delay(0.9), value: go)
+                    Text(tr("task.remind"))
+                        .font(.notchMono(9))
+                        .foregroundStyle(Color.white.opacity(0.75))
+                        .lineLimit(1)
+                }
+                Text(verbatim: "12:30 · Entrega")
+                    .font(.notchMono(8))
+                    .foregroundStyle(Color.white.opacity(0.45))
+            }
+            Spacer()
+        }
+    }
+
+    /// Ubicación: el pin cae con ondas y el parte local aparece.
+    private var locSim: some View {
+        HStack(spacing: 10) {
+            ZStack {
+                Circle()
+                    .stroke(accent.opacity(0.7), lineWidth: 1.5)
+                    .frame(width: 22, height: 22)
+                    .scaleEffect(go ? 2.0 : 1)
+                    .opacity(go ? 0 : 0.8)
+                    .animation(.easeOut(duration: 1.4).repeatForever(autoreverses: false), value: go)
+                Image(systemName: "mappin.circle.fill")
+                    .font(.system(size: 20, weight: .medium))
+                    .foregroundStyle(accent)
+                    .offset(y: go ? 0 : -8)
+                    .animation(.easeInOut(duration: 0.7).repeatForever(autoreverses: true), value: go)
+            }
+            .frame(width: 44, height: 44)
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 4) {
+                    Image(systemName: "sun.max.fill")
+                        .font(.system(size: 10))
+                        .foregroundStyle(Color(hex: "F2B33D"))
+                    Text(fmtTemp(21.5))
+                        .font(.notchMono(13))
+                        .monospacedDigit()
+                        .foregroundStyle(.white)
+                        .opacity(go ? 1 : 0.25)
+                        .animation(.easeInOut(duration: 0.8).delay(0.4), value: go)
+                }
+                Text(tr("wthr.useLoc"))
+                    .font(.caption2)
+                    .foregroundStyle(Color.white.opacity(0.55))
+            }
+            Spacer()
+        }
+    }
+
+    /// Notificaciones: la píldora baja del notch con el aviso.
+    private var notifSim: some View {
+        VStack(spacing: 0) {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color.black.opacity(0.9))
+                .frame(height: 6)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(Color.white.opacity(0.15), lineWidth: 1)
+                )
+            HStack(spacing: 7) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(accent.opacity(0.9))
+                        .frame(width: 26, height: 26)
+                    Image(systemName: "bell.fill")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(.white)
+                }
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(tr("task.remind"))
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white)
+                    Text(verbatim: "⏰ 12:30")
+                        .font(.notchMono(9))
+                        .foregroundStyle(Color.white.opacity(0.6))
+                }
+                Spacer()
+            }
+            .padding(.horizontal, 10).padding(.vertical, 7)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Color.white.opacity(0.07))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(Color.white.opacity(0.14), lineWidth: 1)
+            )
+            .offset(y: go ? 0 : -34)
+            .opacity(go ? 1 : 0)
+            .animation(.easeInOut(duration: 0.9).delay(0.3).repeatForever(autoreverses: true), value: go)
         }
     }
 }
