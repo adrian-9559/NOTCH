@@ -282,6 +282,20 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
         return m
     }
 
+    /// Estado actual del permiso (para el asistente de permisos).
+    func permStatus() -> CLAuthorizationStatus { ensure().authorizationStatus }
+
+    /// Pide el permiso con el diálogo del sistema (si aún no se ha
+    /// decidido). Lo usa el asistente de permisos; el clima lo sigue
+    /// después por su cuenta en el siguiente refresco.
+    func requestAccess() {
+        let m = ensure()
+        if m.authorizationStatus == .notDetermined {
+            fputs("NOTCH-LOC asistente pide permiso\n", stderr)
+            m.requestWhenInUseAuthorization()
+        }
+    }
+
     /// Coordenada actual del Mac.
     /// - `maxAge`: si la caché es más reciente que esto, se usa sin
     ///   gastar un fix (0 = siempre fresco).
