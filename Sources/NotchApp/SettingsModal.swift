@@ -1339,6 +1339,7 @@ struct SettingsModalView: View {
             .frame(width: 84, alignment: .center)
             Button(tr("set.hkClear")) {
                 settings.globalHotkeys[action.rawValue] = ""
+                if action == .clipboard { settings.clipHotkeyKey = "" }
                 HotkeyManager.shared.reload()
             }
             .buttonStyle(NotchGhostButton(size: .small, tint: settings.accent))
@@ -1369,8 +1370,16 @@ struct SettingsModalView: View {
                 return nil
             }
             guard let ch = ev.charactersIgnoringModifiers, !ch.isEmpty else { return nil }
-            self.settings.globalHotkeys[action.rawValue] = String(ch.prefix(1)).lowercased()
+            let key = String(ch.prefix(1)).lowercased()
+            self.settings.globalHotkeys[action.rawValue] = key
             self.settings.globalHotkeysOn[action.rawValue] = true
+            if action == .clipboard {
+                // Fuente única: el legado leía estas dos claves y el
+                // gestor nuevo ya no las necesita, pero se mantienen
+                // sincronizadas para no dejar dos verdades distintas.
+                self.settings.clipHotkeyKey = key
+                self.settings.clipHotkeyEnabled = true
+            }
             HotkeyManager.shared.reload()
             self.stopKeyRecording()
             return nil
@@ -2379,6 +2388,8 @@ private enum NotchNews {
     }
 
     static let releases: [Release] = [
+        Release(version: "v1.6.4", date: "12 dic 2026", bullets: [
+            "news.v164a", "news.v164b", "news.v164c"]),
         Release(version: "v1.6.3", date: "12 dic 2026", bullets: [
             "news.v163a"]),
         Release(version: "v1.6.2", date: "12 dic 2026", bullets: [

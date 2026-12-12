@@ -90,16 +90,31 @@ final class HotkeyManager {
 
     private func handle(_ event: NSEvent) {
         let settings = NotchSettings.shared
+        // La primera acción que complete su doble toque gana; el bucle
+        // NO se interrumpe para que el resto de acciones también vean
+        // el evento y rompan su racha pendiente. Si se volvía al
+        // disparar, la racha vieja de otra acción sobrevivía a un
+        // doble toque ajeno y disparaba tarde con la siguiente
+        // pulsación (verificado en el arnés T12).
+        var fired: HotkeyAction?
         for action in HotkeyAction.allCases {
             guard isEnabled(action, settings: settings) else { continue }
             let key = binding(for: action, settings: settings)
             if key.isEmpty {
                 // Legado solo para clipboard: doble ⌘ derecho.
                 guard action == .clipboard else { continue }
-                if handleRightCommandDoubleTap(event, action: action) { return }
+                if handleRightCommandDoubleTap(event, action: action), fired == nil {
+                    fired = action
+                }
                 continue
             }
-            if handleKeyDoubleTap(event, action: action, key: key) { return }
+            if handleKeyDoubleTap(event, action: action, key: key), fired == nil {
+                fired = action
+            }
+        }
+        if let action = fired {
+            fputs("NOTCH-HK fire=\(action.rawValue)\n", stderr)
+            DispatchQueue.main.async { [weak self] in self?.handlers[action]?() }
         }
         // Si fue un keyDown que no coincidió con nada, no rompemos
         // las rachas de otros bindings por tecla distinta (ya lo hace
@@ -134,8 +149,6 @@ final class HotkeyManager {
         let now = Date()
         if let prev = lastDown[id], now.timeIntervalSince(prev) < 0.35 {
             lastDown[id] = nil
-            fputs("NOTCH-HK fire=\(id)\n", stderr)
-            DispatchQueue.main.async { [weak self] in self?.handlers[action]?() }
             return true
         } else {
             lastDown[id] = now
@@ -144,18 +157,26 @@ final class HotkeyManager {
     }
 
     /// Legado: doble ⌘ DERECHO (keyCode 54) para el portapapeles.
+    ///
+    /// El release (soltar la tecla) llega como `flagsChanged` con el
+    /// mismo keyCode pero SIN el flag: NO debe romper la racha, si no
+    /// el doble toque nunca se completaba (pulsar/soltar/pulsar
+    /// limpiaba lo andado y jamás disparaba). Solo otro modificador u
+    /// otra tecla la rompen.
     private func handleRightCommandDoubleTap(_ event: NSEvent, action: HotkeyAction) -> Bool {
         if event.type == .keyDown { lastRightCmd = nil; return false }
         guard event.type == .flagsChanged else { return false }
-        guard event.keyCode == 54, event.modifierFlags.contains(.command) else {
-            if event.type == .flagsChanged { lastRightCmd = nil }
+        guard event.keyCode == 54 else {
+            lastRightCmd = nil
+            return false
+        }
+        guard event.modifierFlags.contains(.command) else {
+            // Soltó el ⌘ derecho: se ignora, la racha sigue viva.
             return false
         }
         let now = Date()
         if let prev = lastRightCmd, now.timeIntervalSince(prev) < 0.35 {
             lastRightCmd = nil
-            fputs("NOTCH-HK fire=\(action.rawValue) (right-cmd)\n", stderr)
-            DispatchQueue.main.async { [weak self] in self?.handlers[action]?() }
             return true
         } else {
             lastRightCmd = now

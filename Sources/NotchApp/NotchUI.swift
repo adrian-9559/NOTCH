@@ -741,6 +741,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             if a.active { a.stop() } else { a.set("forever") }
         }
         hotkeys.handlers[.openSettings] = { [weak self] in self?.openSettings() }
+        // Nota rápida con ⌥ derecho (QuickNoteStore.installHotKey):
+        // abre el panel en la pestaña de notas. El monitor solo
+        // dispara al pulsar (el release llega sin el flag .option).
+        NotchContext.shared.quickNote.installHotKey { [weak self] in
+            if self?.windowController?.isVisible != true { self?.showPanel() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                NotificationCenter.default.post(name: .notchShowTab, object: "notes")
+            }
+        }
         hotkeys.start()
     }
 
