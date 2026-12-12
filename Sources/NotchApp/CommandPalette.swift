@@ -47,6 +47,10 @@ final class CommandPaletteStore: ObservableObject {
     }
 
     func runSelected(_ items: [CommandItem]) {
+        // Guardia de doble disparo: la paleta escucha Enter por dos
+        // caminos (onSubmit del campo y onKeyPress del contenedor) y
+        // sin esto el segundo ejecutaba items[0] tras cerrar.
+        guard isOpen else { return }
         let f = filtered(items)
         guard f.indices.contains(selection) else { return }
         let action = f[selection].action
