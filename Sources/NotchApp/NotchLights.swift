@@ -162,16 +162,20 @@ final class NotchLightsController {
             // arriba). OJO: el corte físico del notch (x856–1064 aquí)
             // no tiene píxeles — por eso la temperatura va a la
             // DERECHA (fuera del recorte) y el centro queda libre.
-            // 2 mm por debajo del corte físico y arriba PEGADA al
-            // límite físico de la pantalla (h = altura del notch +
-            // 2 mm, borde superior en el tope). Es 1 mm menos alta
-            // que en v1.6.0, que sobresalía 1 mm por encima del borde
-            // y esa parte quedaba recortada e invisible.
+            // Borde superior PEGADO al límite fijo de arriba de la
+            // pantalla (`screen.frame.maxY`, el tope físico del
+            // panel) y borde inferior 2 mm por debajo del corte del
+            // notch. La altura sale de esos dos anclajes (en este Mac
+            // coinciden con n.maxY/n.minY, pero el ancla manda: si
+            // AppKit baja la ventana al ordenarla, `pinTop` la vuelve
+            // a pegar en cada aparición).
             let w: CGFloat = 300
             let mm = CGFloat(72) / 25.4
-            let h = n.height + 2 * mm
-            stripTop = n.maxY
-            let frame = NSRect(x: n.midX - w / 2, y: n.maxY - h, width: w, height: h)
+            let top = entry.screen.frame.maxY
+            let bottom = n.minY - 2 * mm
+            let h = top - bottom
+            stripTop = top
+            let frame = NSRect(x: n.midX - w / 2, y: bottom, width: w, height: h)
             weatherPanels.append(makeStripPanel(frame: frame, height: h))
             fputs("NOTCH-LIGHTS notch=\(n) pill=\(frame)\n", stderr)
             panels.append(makePanel(frame: frame, height: h, onTap: onTap))
@@ -202,11 +206,7 @@ final class NotchLightsController {
         DispatchQueue.main.async { [weak self] in
             guard let self, let top = self.stripTop else { return }
             for p in self.weatherPanels + self.panels {
-                if p.frame.maxY < top {
-                    var f = p.frame
-                    f.origin.y = top - f.size.height
-                    p.setFrame(f, display: true)
-                }
+                self.pinTop(p)
                 fputs("NOTCH-LIGHTS tira-real frame=\(p.frame) topObjetivo=\(top)\n", stderr)
             }
         }
@@ -241,11 +241,25 @@ final class NotchLightsController {
         fade(panels, show: pillOn)
     }
 
+    /// Pega el borde superior de la píldora al límite fijo de arriba
+    /// de la pantalla. AppKit puede bajar la ventana al ordenarla
+    /// (constrainFrameRect contra el área visible), así que se
+    /// re-aplica tras CADA aparición, no solo al reconstruir.
+    private func pinTop(_ p: NSPanel) {
+        guard let top = stripTop, p.frame.maxY != top else { return }
+        var f = p.frame
+        f.origin.y = top - f.height
+        p.setFrame(f, display: true)
+        fputs("NOTCH-LIGHTS pin frame=\(p.frame) top=\(top)\n", stderr)
+    }
+
     private func fade(_ list: [NSPanel], show: Bool) {
         for p in list {
             if show {
                 guard p.alphaValue < 0.99 else { continue }
                 p.orderFrontRegardless()
+                // Después de ordenar: si AppKit la bajó, se re-pega.
+                DispatchQueue.main.async { [weak self] in self?.pinTop(p) }
                 NSAnimationContext.runAnimationGroup { ctx in
                     ctx.duration = 0.3
                     ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1, 0.3, 1)
