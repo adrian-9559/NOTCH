@@ -12,8 +12,8 @@ struct NotchLightsView: View {
     @ObservedObject private var music = NotchContext.shared.music
     /// Para re-renderizar al cambiar Liquid Glass en Ajustes.
     @ObservedObject private var settings = NotchSettings.shared
-    /// Alto de la píldora: el del notch físico +2 mm por debajo del
-    /// corte, arriba pegada al límite físico de la pantalla.
+    /// Alto de la píldora: del límite de pantalla +2 mm por encima
+    /// (recortado en el borde) a 2 mm por debajo del corte físico.
     var height: CGFloat = 40
     var onTap: () -> Void = {}
 
@@ -162,16 +162,17 @@ final class NotchLightsController {
             // arriba). OJO: el corte físico del notch (x856–1064 aquí)
             // no tiene píxeles — por eso la temperatura va a la
             // DERECHA (fuera del recorte) y el centro queda libre.
-            // Borde superior PEGADO al límite fijo de arriba de la
-            // pantalla (`screen.frame.maxY`, el tope físico del
-            // panel) y borde inferior 2 mm por debajo del corte del
-            // notch. La altura sale de esos dos anclajes (en este Mac
-            // coinciden con n.maxY/n.minY, pero el ancla manda: si
-            // AppKit baja la ventana al ordenarla, `pinTop` la vuelve
-            // a pegar en cada aparición).
+            // Borde superior 2 mm POR ENCIMA del límite fijo de
+            // arriba de la pantalla (`screen.frame.maxY` + 2 mm: la
+            // pantalla lo recorta en su propio borde, así que la
+            // píldora llega rellena hasta el límite físico —también
+            // en las esquinas, donde el redondeo dejaba ver el fondo—
+            // y borde inferior 2 mm por debajo del corte del notch
+            // (sin tocar lo de abajo). `pinTop` re-aplica este ancla
+            // en cada aparición si AppKit baja la ventana al ordenarla.
             let w: CGFloat = 300
             let mm = CGFloat(72) / 25.4
-            let top = entry.screen.frame.maxY
+            let top = entry.screen.frame.maxY + 2 * mm
             let bottom = n.minY - 2 * mm
             let h = top - bottom
             stripTop = top
@@ -351,8 +352,8 @@ struct NotchWeatherStripView: View {
     /// Para re-renderizar al cambiar ºC/ºF en Ajustes (fmtTemp lee
     /// NotchSettings.shared).
     @ObservedObject private var settings = NotchSettings.shared
-    /// Alto de la tira: el del notch físico +2 mm por debajo del
-    /// corte, arriba pegada al límite físico de la pantalla.
+    /// Alto de la tira: del límite de pantalla +2 mm por encima
+    /// (recortado en el borde) a 2 mm por debajo del corte físico.
     var height: CGFloat = 40
 
     var body: some View {
