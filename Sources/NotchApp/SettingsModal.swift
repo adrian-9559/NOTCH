@@ -2163,11 +2163,13 @@ private struct SettingsCard<Content: View>: View {
             HStack(spacing: 7) {
                 Image(systemName: icon)
                     .font(.system(size: 9, weight: .bold))
-                    .foregroundStyle(accent)
+                    // Cabecera en gris neutro (igual que NotchTag):
+                    // el acento queda para el contenido y el estado.
+                    .foregroundStyle(Color.white.opacity(0.62))
                     .frame(width: 18, height: 18)
                     .background(
                         RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .fill(accent.opacity(0.16))
+                            .fill(Color.white.opacity(0.08))
                     )
                 Text(label.uppercased())
                     .font(.notchMono(10))
@@ -2463,6 +2465,8 @@ private enum NotchNews {
     }
 
     static let releases: [Release] = [
+        Release(version: "v1.7.2", date: "12 dic 2026", bullets: [
+            "news.v172a"]),
         Release(version: "v1.7.1", date: "12 dic 2026", bullets: [
             "news.v171a", "news.v171b"]),
         Release(version: "v1.7.0", date: "12 dic 2026", bullets: [

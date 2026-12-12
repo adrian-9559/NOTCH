@@ -548,21 +548,28 @@ extension View {
 
 /// Rótulo de sección: chip de icono + texto mono con tracking y
 /// contenido a la derecha opcional (recuento, estado…).
+///
+/// El icono va en GRIS NEUTRO por diseño (no usa `color`): las
+/// cabeceras no compiten con el contenido. Se conserva el parámetro
+/// para no tocar todas las llamadas.
 struct NotchTag: View {
     var icon: String
     var text: String
     var color: Color = .white
     var trailing: String? = nil
 
+    /// Gris de las cabeceras: visible sobre vidrio sin gritar.
+    static let headerGray = Color.white.opacity(0.62)
+
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: icon)
                 .font(.system(size: 9, weight: .bold))
-                .foregroundStyle(color)
+                .foregroundStyle(Self.headerGray)
                 .frame(width: 18, height: 18)
                 .background(
                     RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(color.opacity(0.16))
+                        .fill(Color.white.opacity(0.08))
                 )
             Text(text.uppercased())
                 .font(.notchMono(10))
