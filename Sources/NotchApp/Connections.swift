@@ -810,10 +810,6 @@ final class WeatherStore: ObservableObject {
 struct WeatherGlyph: View {
     var code: Int
     var size: CGFloat = 16
-    /// Mono: todo en grises (apartado Tiempo y tira del notch). La
-    /// forma sigue diciendo el estado (sol/nube/lluvia/nieve/rayo),
-    /// pero sin color. En `false`, los colores de siempre.
-    var mono: Bool = false
 
     private var hasCloud: Bool { ![0, 1].contains(code) }
 
@@ -840,21 +836,19 @@ struct WeatherGlyph: View {
 
     var body: some View {
         ZStack {
-            // Sol (despejado y parcial): amarillo detrás de la nube
-            // (gris en mono).
+            // Sol (despejado y parcial): amarillo detrás de la nube.
             if code == 0 || code == 1 || code == 2 {
                 Image(systemName: "sun.max.fill")
                     .font(.system(size: size * (code == 2 ? 0.60 : 0.95), weight: .medium))
-                    .foregroundStyle(mono ? Color.white.opacity(0.85) : Color(hex: "F2B33D"))
+                    .foregroundStyle(Color(hex: "F2B33D"))
                     .offset(x: code == 2 ? -size * 0.26 : 0,
                             y: code == 2 ? -size * 0.26 : 0)
-                    .shadow(color: mono ? .black.opacity(0.3) : Color(hex: "F2B33D").opacity(0.55),
-                            radius: size * 0.22)
+                    .shadow(color: Color(hex: "F2B33D").opacity(0.55), radius: size * 0.22)
             }
             if hasCloud {
                 Image(systemName: "cloud.fill")
                     .font(.system(size: size * 0.78, weight: .medium))
-                    .foregroundStyle(mono ? Color.white.opacity(0.62) : cloud)
+                    .foregroundStyle(cloud)
                     .offset(y: code == 2 ? size * 0.12 : (precipVisible ? size * 0.02 : 0))
                     .shadow(color: .black.opacity(0.25), radius: size * 0.14)
             }
@@ -873,30 +867,28 @@ struct WeatherGlyph: View {
 
     @ViewBuilder
     private var precip: some View {
-        let drop: Color = mono ? Color.white.opacity(0.6) : Color(hex: "4C8FD8")
-        let dropLight: Color = mono ? Color.white.opacity(0.5) : Color(hex: "7FC4E8")
         switch code {
         case 51, 53, 55:
-            drops(count: 2, color: drop)
+            drops(count: 2, color: Color(hex: "4C8FD8"))
         case 56, 57, 66, 67:
-            drops(count: 2, color: dropLight)
+            drops(count: 2, color: Color(hex: "7FC4E8"))
         case 61, 63, 65, 80, 81, 82:
-            drops(count: 3, color: drop)
+            drops(count: 3, color: Color(hex: "4C8FD8"))
         case 71, 73, 75, 77, 85, 86:
             Image(systemName: "snowflake")
                 .font(.system(size: size * 0.36, weight: .bold))
-                .foregroundStyle(mono ? Color.white.opacity(0.85) : .white)
+                .foregroundStyle(.white)
                 .offset(y: size * 0.42)
-                .shadow(color: mono ? .black.opacity(0.3) : Color.white.opacity(0.45), radius: size * 0.12)
+                .shadow(color: .white.opacity(0.45), radius: size * 0.12)
         case 95, 96, 99:
             Image(systemName: "bolt.fill")
                 .font(.system(size: size * 0.46, weight: .bold))
-                .foregroundStyle(mono ? Color.white.opacity(0.85) : Color(hex: "F2B33D"))
+                .foregroundStyle(Color(hex: "F2B33D"))
                 .offset(y: size * 0.44)
         case 45, 48:
             VStack(spacing: size * 0.09) {
-                Capsule().fill(mono ? Color.white.opacity(0.5) : cloud).frame(width: size * 0.58, height: size * 0.09)
-                Capsule().fill(mono ? Color.white.opacity(0.38) : cloud.opacity(0.75)).frame(width: size * 0.42, height: size * 0.09)
+                Capsule().fill(cloud).frame(width: size * 0.58, height: size * 0.09)
+                Capsule().fill(cloud.opacity(0.75)).frame(width: size * 0.42, height: size * 0.09)
             }
             .offset(y: size * 0.40)
         default:
@@ -1013,12 +1005,11 @@ struct WeatherView: View {
                         if !store.place.isEmpty {
                             HStack(spacing: 4) {
                                 // Chincheta = ciudad elegida; flecha =
-                                // sigue la ubicación del Mac. En gris,
-                                // como el resto de iconos del apartado.
+                                // sigue la ubicación del Mac.
                                 Image(systemName: store.followsLocation
                                       ? "location.fill" : "mappin.circle.fill")
                                     .font(.system(size: 10))
-                                    .foregroundStyle(Color.white.opacity(0.62))
+                                    .foregroundStyle(tint)
                                 Text(store.place)
                                     .font(.notchMono(11))
                                     .foregroundStyle(Color.white.opacity(0.55))
@@ -1039,7 +1030,7 @@ struct WeatherView: View {
                     Spacer(minLength: 4)
                     VStack(alignment: .trailing, spacing: 0) {
                         if let c = store.code {
-                            WeatherGlyph(code: c, size: 34, mono: true)
+                            WeatherGlyph(code: c, size: 34)
                                 .shadow(color: tint.opacity(0.45), radius: 10)
                                 .padding(.bottom, 2)
                         }
@@ -1056,34 +1047,38 @@ struct WeatherView: View {
                 // quedaban todos iguales).
                 HStack(spacing: 6) {
                     metricTile(icon: "wind", label: tr("wthr.wind"),
-                               value: store.wind.map { "\(Int($0.rounded()))" } ?? "—", unit: "km/h")
+                               value: store.wind.map { "\(Int($0.rounded()))" } ?? "—", unit: "km/h",
+                               color: Color(hex: "3E8BD8"))
                     metricTile(icon: "drop.fill", label: tr("wthr.humidity"),
-                               value: store.humidity.map { "\(Int($0.rounded()))" } ?? "—", unit: "%")
-                    // Máx y mín: se distinguen por la etiqueta y el valor;
-                    // la unidad va aparte («24» + «°C») para que se vea
+                               value: store.humidity.map { "\(Int($0.rounded()))" } ?? "—", unit: "%",
+                               color: Color(hex: "35B0C7"))
+                    // Máx en cálido y mín en frío: se distinguen de un
+                    // vistazo y no hace falta leer la etiqueta. La
+                    // unidad va aparte («24» + «°C») para que se vea
                     // en qué medida está.
                     metricTile(icon: "arrow.up", label: tr("wthr.max"),
                                value: store.days.first.map { tempNumber($0.tmax) }.map(String.init) ?? "—",
-                               unit: tempUnitSymbol)
+                               unit: tempUnitSymbol,
+                               color: Color(hex: "E07B39"))
                     metricTile(icon: "arrow.down", label: tr("wthr.min"),
                                value: store.days.first.map { tempNumber($0.tmin) }.map(String.init) ?? "—",
-                               unit: tempUnitSymbol)
+                               unit: tempUnitSymbol,
+                               color: Color(hex: "4C8FD8"))
                 }
             }
         }
     }
 
-    private func metricTile(icon: String, label: String, value: String, unit: String) -> some View {
-        // Icono y chip en gris neutro (como las cabeceras): un icono
-        // por métrica con su color metía ruido en la tarjeta.
-        let c: Color = .white.opacity(0.62)
-        let chip: Color = .white.opacity(0.08)
+    private func metricTile(icon: String, label: String, value: String, unit: String,
+                            color: Color? = nil) -> some View {
+        // Cada métrica lleva su color; sin él cae al tinte del panel.
+        let c = color ?? tint
         return HStack(spacing: 7) {
             Image(systemName: icon)
                 .font(.system(size: 11))
                 .foregroundStyle(c)
                 .frame(width: 24, height: 24)
-                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(chip))
+                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(c.opacity(0.14)))
             VStack(alignment: .leading, spacing: 0) {
                 Text(value)
                     .font(.notchMono(13))
@@ -1123,7 +1118,7 @@ struct WeatherView: View {
                             Text(i == 0 ? tr("wthr.now") : hourString(h.date))
                                 .font(.notchMono(9))
                                 .foregroundStyle(i == 0 ? settings.accent : Color.white.opacity(0.5))
-                            WeatherGlyph(code: h.code, size: 17, mono: true)
+                            WeatherGlyph(code: h.code, size: 17)
                             Text(fmtTemp(h.temp))
                                 .font(.notchMono(12))
                                 .foregroundStyle(.white.opacity(0.92))
@@ -1175,7 +1170,7 @@ struct WeatherView: View {
                         .font(.system(size: 12, weight: i == 0 ? .semibold : .regular))
                         .foregroundStyle(Color.white.opacity(i == 0 ? 0.95 : 0.8))
                         .frame(width: 84, alignment: .leading)
-                    WeatherGlyph(code: d.code, size: 15, mono: true)
+                    WeatherGlyph(code: d.code, size: 15)
                         .frame(width: 18)
                     Text(fmtTemp(d.tmin))
                         .font(.notchMono(11))
