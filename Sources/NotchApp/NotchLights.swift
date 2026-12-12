@@ -361,7 +361,7 @@ struct NotchWeatherStripView: View {
             // Icono del parte en el hueco de la carátula (24×24).
             Group {
                 if let c = w.code {
-                    WeatherGlyph(code: c, size: 16, mono: true)
+                    WeatherGlyph(code: c, size: 16)
                 } else {
                     Image(systemName: "cloud")
                         .font(.system(size: 13, weight: .medium))
