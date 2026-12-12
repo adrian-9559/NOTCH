@@ -354,8 +354,8 @@ struct SettingsModalView: View {
                 .background(Capsule().fill(settings.accent.opacity(0.15)))
         }
         .padding(.horizontal, 14)
-        .padding(.top, 16)
-        .padding(.bottom, 12)
+        .padding(.top, 12)
+        .padding(.bottom, 10)
         .accessibilityElement(children: .combine)
     }
 
@@ -418,7 +418,7 @@ struct SettingsModalView: View {
             .foregroundStyle(settings.accent.opacity(0.85))
             .kerning(1.2)
             .padding(.horizontal, 14)
-            .padding(.top, 12)
+            .padding(.top, 10)
             .padding(.bottom, 4)
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityAddTraits(.isHeader)
@@ -452,7 +452,7 @@ struct SettingsModalView: View {
                         .foregroundStyle(settings.accent)
                 }
             }
-            .padding(.horizontal, 10).padding(.vertical, 7)
+            .padding(.horizontal, 10).padding(.vertical, 6)
             .frame(minHeight: 30)
             .background(
                 RoundedRectangle(cornerRadius: 9, style: .continuous)
@@ -488,7 +488,7 @@ struct SettingsModalView: View {
     /// garantía local. Todo lo que antes estaba escondido en una
     /// página, ahora a un clic de cualquier sitio.
     private var statusFooter: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 4) {
             statusRow(ok: axTrusted, label: tr("set.stAx"), target: .alerts)
             statusRow(ok: calService.auth == .granted, label: tr("set.stCal"),
                       target: .connections)
@@ -510,9 +510,8 @@ struct SettingsModalView: View {
                     Text(quickLabel)
                         .font(.notchMono(9))
                         .foregroundStyle(Color.white.opacity(0.78))
-                        .lineLimit(2)
+                        .lineLimit(1)
                         .minimumScaleFactor(0.75)
-                        .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 4)
                     // Hueco fijo: el spinner aparece/desaparece sin
                     // que la fila salte de ancho.
@@ -523,8 +522,8 @@ struct SettingsModalView: View {
                     }
                     .frame(width: 14, height: 14)
                 }
-                .padding(.horizontal, 10).padding(.vertical, 7)
-                .frame(minHeight: 32)
+                .padding(.horizontal, 10).padding(.vertical, 4)
+                .frame(minHeight: 26)
                 .background(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .fill(Color.white.opacity(0.05))
@@ -548,10 +547,18 @@ struct SettingsModalView: View {
                     Text(tr("set.quit"))
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(Color.white.opacity(0.85))
+                        .lineLimit(1).minimumScaleFactor(0.85)
                     Spacer()
+                    // El punto verde de «100% local» comparte la fila
+                    // de Terminar (con su ayuda al pasar el ratón):
+                    // antes era una fila entera más y el pie se comía
+                    // la navegación. Solo el punto: el texto entero
+                    // (8 pt) partía «Terminar NOTCH» en dos líneas.
+                    Circle().fill(Color.green).frame(width: 6, height: 6)
+                        .help(tr("set.local"))
                 }
-                .padding(.horizontal, 10).padding(.vertical, 7)
-                .frame(minHeight: 32)
+                .padding(.horizontal, 10).padding(.vertical, 4)
+                .frame(minHeight: 26)
                 .background(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .fill(Color.white.opacity(0.06))
@@ -565,19 +572,10 @@ struct SettingsModalView: View {
             .buttonStyle(.plain)
             .accessibilityLabel(tr("set.quit"))
             .accessibilityHint(tr("set.quitSub"))
-            HStack(spacing: 8) {
-                Circle().fill(Color.green).frame(width: 7, height: 7)
-                    .shadow(color: Color.green.opacity(0.6), radius: 4)
-                    .frame(width: 18)
-                Text(tr("set.local"))
-                    .font(.notchMono(8))
-                    .foregroundStyle(Color.white.opacity(0.55))
-                Spacer()
-            }
         }
         .padding(.horizontal, 14)
-        .padding(.top, 8)
-        .padding(.bottom, 12)
+        .padding(.top, 6)
+        .padding(.bottom, 8)
         .overlay(alignment: .top) {
             Rectangle().fill(Color.white.opacity(0.08)).frame(height: 1)
         }
@@ -605,8 +603,8 @@ struct SettingsModalView: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
             }
-            .padding(.horizontal, 10).padding(.vertical, 7)
-            .frame(minHeight: 32)
+            .padding(.horizontal, 10).padding(.vertical, 4)
+            .frame(minHeight: 26)
             .background(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(Color.white.opacity(0.05))
@@ -2381,6 +2379,8 @@ private enum NotchNews {
     }
 
     static let releases: [Release] = [
+        Release(version: "v1.6.1", date: "12 dic 2026", bullets: [
+            "news.v161a", "news.v161b"]),
         Release(version: "v1.6.0", date: "12 dic 2026", bullets: [
             "news.v160a", "news.v160b", "news.v160c"]),
         Release(version: "v1.5.2", date: "11 dic 2026", bullets: [

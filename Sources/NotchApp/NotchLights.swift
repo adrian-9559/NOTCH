@@ -12,8 +12,8 @@ struct NotchLightsView: View {
     @ObservedObject private var music = NotchContext.shared.music
     /// Para re-renderizar al cambiar Liquid Glass en Ajustes.
     @ObservedObject private var settings = NotchSettings.shared
-    /// Alto de la píldora: el del notch físico +3 mm (2 mm por debajo
-    /// del corte y 1 mm por encima, pegada al límite de pantalla).
+    /// Alto de la píldora: el del notch físico +2 mm por debajo del
+    /// corte, arriba pegada al límite físico de la pantalla.
     var height: CGFloat = 40
     var onTap: () -> Void = {}
 
@@ -162,17 +162,16 @@ final class NotchLightsController {
             // arriba). OJO: el corte físico del notch (x856–1064 aquí)
             // no tiene píxeles — por eso la temperatura va a la
             // DERECHA (fuera del recorte) y el centro queda libre.
-            // 2 mm por debajo del corte físico y 1 mm por encima
-            // (h = altura del notch + 3 mm): el borde inferior cuelga
-            // 2 mm bajo el notch de Apple y el superior sube 1 mm
-            // hasta el límite físico de la pantalla. Ampliar, no
-            // desplazar: el inferior queda donde la versión anterior
-            // lo dejó (+2 mm) y el superior se pega al tope.
+            // 2 mm por debajo del corte físico y arriba PEGADA al
+            // límite físico de la pantalla (h = altura del notch +
+            // 2 mm, borde superior en el tope). Es 1 mm menos alta
+            // que en v1.6.0, que sobresalía 1 mm por encima del borde
+            // y esa parte quedaba recortada e invisible.
             let w: CGFloat = 300
             let mm = CGFloat(72) / 25.4
-            let h = n.height + 3 * mm
-            stripTop = n.maxY + mm
-            let frame = NSRect(x: n.midX - w / 2, y: n.minY - 2 * mm, width: w, height: h)
+            let h = n.height + 2 * mm
+            stripTop = n.maxY
+            let frame = NSRect(x: n.midX - w / 2, y: n.maxY - h, width: w, height: h)
             weatherPanels.append(makeStripPanel(frame: frame, height: h))
             fputs("NOTCH-LIGHTS notch=\(n) pill=\(frame)\n", stderr)
             panels.append(makePanel(frame: frame, height: h, onTap: onTap))
@@ -338,8 +337,8 @@ struct NotchWeatherStripView: View {
     /// Para re-renderizar al cambiar ºC/ºF en Ajustes (fmtTemp lee
     /// NotchSettings.shared).
     @ObservedObject private var settings = NotchSettings.shared
-    /// Alto de la tira: el del notch físico +3 mm (2 mm por debajo
-    /// del corte y 1 mm por encima, pegada al límite de pantalla).
+    /// Alto de la tira: el del notch físico +2 mm por debajo del
+    /// corte, arriba pegada al límite físico de la pantalla.
     var height: CGFloat = 40
 
     var body: some View {
