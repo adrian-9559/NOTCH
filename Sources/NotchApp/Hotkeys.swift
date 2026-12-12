@@ -135,12 +135,25 @@ final class HotkeyManager {
     }
 
     /// Doble toque de una tecla de letra/símbolo.
+    ///
+    /// Sin modificadores duros: Cmd/Ctrl/Opt/Fn + tecla NO disparan
+    /// (antes un doble Cmd+K disparaba la acción de "k"). Shift y
+    /// Bloq Mayús sí valen: es la misma tecla física ("K" sigue
+    /// siendo "k"). Una pulsación con modificador duro también rompe
+    /// la racha pendiente, como cualquier otra tecla.
+    private static let hardModifiers: NSEvent.ModifierFlags =
+        [.command, .control, .option, .function]
+
     private func handleKeyDoubleTap(_ event: NSEvent, action: HotkeyAction, key: String) -> Bool {
         guard event.type == .keyDown else { return false }
+        let id = action.rawValue
+        guard event.modifierFlags.intersection(Self.hardModifiers).isEmpty else {
+            if lastDown[id] != nil { lastDown[id] = nil }
+            return false
+        }
         let base = (event.charactersIgnoringModifiers ?? "").lowercased()
         let raw = (event.characters ?? "").lowercased()
         let want = key.lowercased()
-        let id = action.rawValue
         guard base == want || raw == want else {
             // Otra tecla: rompe la racha de esta acción si estaba esperando.
             if lastDown[id] != nil { lastDown[id] = nil }

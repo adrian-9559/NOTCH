@@ -163,6 +163,9 @@ struct SettingsModalView: View {
     /// Grabador de teclas de la página Atajos (acción en grabación).
     @State private var recordingAction: HotkeyAction? = nil
     @State private var keyMonitor: Any?
+    /// Asistente guiado de permisos (hoja sobre Ajustes).
+    @State private var showPermWizard = false
+    @StateObject private var permWizard = PermWizardStore()
     /// Texto del buscador del sidebar.
     @State private var search = ""
     /// Estado del comprobador de actualizaciones (GitHub).
@@ -235,6 +238,10 @@ struct SettingsModalView: View {
         .onAppear {
             launchLogin = LaunchAtLogin.isEnabled()
             refreshStorageSize()
+            maybeOfferPermWizard()
+        }
+        .sheet(isPresented: $showPermWizard) {
+            PermWizardView(store: permWizard)
         }
         // Los permisos se conceden FUERA de la app (Ajustes del
         // sistema): se releen aquí para que las píldoras del sidebar
@@ -724,8 +731,39 @@ struct SettingsModalView: View {
 
     // MARK: - Permisos (onboarding guiado)
 
+    /// Lo ofrece UNA vez, al abrir Ajustes con algo pendiente de lo
+    /// que gating los atajos (Accesibilidad/Input Monitoring). En modo
+    /// captura (--screenshot) no se molesta; el botón de la tarjeta lo
+    /// abre siempre a mano.
+    private func maybeOfferPermWizard() {
+        guard !UserDefaults.standard.bool(forKey: "notchPermWizardSeen") else { return }
+        guard !CommandLine.arguments.contains("--screenshot") else { return }
+        let pending = !ReplyService.shared.isTrusted || !CGPreflightListenEventAccess()
+        guard pending else { return }
+        UserDefaults.standard.set(true, forKey: "notchPermWizardSeen")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+            fputs("NOTCH-WIZARD auto\n", stderr)
+            showPermWizard = true
+        }
+    }
+
     private var permissionsPage: some View {
         VStack(spacing: 12) {
+            SettingsCard(label: tr("perm.wizard"), icon: "wand.and.stars", accent: settings.accent) {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(tr("perm.wizardSub"))
+                            .font(.caption2)
+                            .foregroundStyle(Color.white.opacity(0.55))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 8)
+                    Button(tr("perm.wizardGo")) { showPermWizard = true }
+                        .buttonStyle(NotchPrimaryButton(size: .small, color: settings.accent))
+                        .frame(width: SetL.actionW, alignment: .trailing)
+                }
+                .padding(.horizontal, SetL.rowH).padding(.vertical, 2)
+            }
             SettingsCard(label: tr("perm.guide"), icon: "checkmark.shield.fill", accent: settings.accent) {
                 VStack(spacing: 2) {
                     Text(tr("perm.guideSub"))
@@ -1234,10 +1272,23 @@ struct SettingsModalView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.bottom, 4)
                     ForEach(Array(HotkeyAction.allCases.enumerated()), id: \.element.id) { idx, action in
-                        hotkeyRow(action)
+                        hotkeyRow(action, duplicates: duplicateKeys)
                         if idx < HotkeyAction.allCases.count - 1 {
                             Divider().background(Color.white.opacity(0.07))
                         }
+                    }
+                    if !duplicateKeys.isEmpty {
+                        HStack(spacing: 6) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(.orange)
+                            Text(tr("set.hkDupHint"))
+                                .font(.caption2)
+                                .foregroundStyle(Color.white.opacity(0.55))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(.horizontal, SetL.rowH).padding(.top, 4)
+                        .accessibilityLabel(tr("set.hkDupHint"))
                     }
                     Divider().background(Color.white.opacity(0.07))
                     // La nota rápida (⌥ derecho) no es configurable:
@@ -1306,13 +1357,16 @@ struct SettingsModalView: View {
         }
     }
 
-    private func hotkeyRow(_ action: HotkeyAction) -> some View {
+    private func hotkeyRow(_ action: HotkeyAction, duplicates: Set<String> = []) -> some View {
         let enabled = Binding<Bool>(
             get: { settings.globalHotkeysOn[action.rawValue] ?? action.defaultEnabled },
             set: { settings.globalHotkeysOn[action.rawValue] = $0; HotkeyManager.shared.reload() }
         )
         let key = settings.globalHotkeys[action.rawValue] ?? action.defaultKey
         let recording = recordingAction == action
+        // Misma tecla en dos acciones: solo dispara la primera. Se
+        // marca en ámbar para que se vea el conflicto sin abrir nada.
+        let dup = !key.isEmpty && duplicates.contains(key.lowercased())
         // Una sola línea con columnas fijas (tecla, Asignar, Quitar y
         // toggle): antes la segunda línea se indentaba a mano y cada
         // botón cambiaba de sitio según tuviera tecla o no.
@@ -1324,14 +1378,21 @@ struct SettingsModalView: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
                 .frame(maxWidth: .infinity, alignment: .leading)
+            if dup {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(.orange)
+                    .help(tr("set.hkDup"))
+            }
             Text(hotkeyLabel(action: action, key: key))
                 .font(.notchMono(10))
-                .foregroundStyle(settings.accent)
+                .foregroundStyle(dup ? .orange : settings.accent)
                 .lineLimit(1).minimumScaleFactor(0.7)
                 .padding(.horizontal, 8).padding(.vertical, 3)
-                .background(Capsule().fill(settings.accent.opacity(0.12)))
-                .overlay(Capsule().stroke(settings.accent.opacity(0.35), lineWidth: 1))
+                .background(Capsule().fill((dup ? Color.orange : settings.accent).opacity(0.12)))
+                .overlay(Capsule().stroke((dup ? Color.orange : settings.accent).opacity(0.35), lineWidth: 1))
                 .frame(width: SetL.keyW, alignment: .center)
+                .help(dup ? tr("set.hkDup") : hotkeyLabel(action: action, key: key))
             Button(recording ? tr("set.hkListening") : tr("set.hkSet")) {
                 if recording { stopKeyRecording() } else { startKeyRecording(for: action) }
             }
@@ -1358,6 +1419,20 @@ struct SettingsModalView: View {
             return action == .clipboard ? tr("set.hkKey⌘") : tr("set.hkUnassigned")
         }
         return "«\(key)» ×2"
+    }
+
+    /// Teclas asignadas a más de una acción (en minúsculas): solo
+    /// dispara la primera, así que se marcan en ámbar. Las vacías no
+    /// cuentan (el legado doble-⌘ no colisiona con letras).
+    private var duplicateKeys: Set<String> {
+        var seen = Set<String>()
+        var dup = Set<String>()
+        for a in HotkeyAction.allCases {
+            let k = (settings.globalHotkeys[a.rawValue] ?? a.defaultKey).lowercased()
+            guard !k.isEmpty else { continue }
+            if !seen.insert(k).inserted { dup.insert(k) }
+        }
+        return dup
     }
 
     /// Grabador local: consume la próxima tecla; Esc cancela.
@@ -2388,6 +2463,8 @@ private enum NotchNews {
     }
 
     static let releases: [Release] = [
+        Release(version: "v1.7.0", date: "12 dic 2026", bullets: [
+            "news.v170a", "news.v170b", "news.v170c", "news.v170d"]),
         Release(version: "v1.6.4", date: "12 dic 2026", bullets: [
             "news.v164a", "news.v164b", "news.v164c"]),
         Release(version: "v1.6.3", date: "12 dic 2026", bullets: [

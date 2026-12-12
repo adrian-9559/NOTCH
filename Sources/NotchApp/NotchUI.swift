@@ -118,6 +118,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         NotificationCenter.default.addObserver(forName: .notchCheckUpdate, object: nil, queue: .main) { [weak self] _ in self?.checkUpdateFromMenu() }
         NotificationCenter.default.addObserver(forName: .notchOpenPanel, object: nil, queue: .main) { [weak self] _ in
             if self?.windowController?.isVisible != true { self?.showPanel() }
+            self?.windowController?.takeFocus()
         }
 
         // Precargas fuera del hilo principal: el historial (JSONL) y el
@@ -261,6 +262,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         } else {
             hover.disarm()
             showPanel()
+            // Explícito (hotkey/menú): el panel coge foco para que
+            // ⌘K y los campos respondan sin pinchar antes.
+            windowController?.takeFocus()
         }
     }
 
@@ -746,6 +750,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         // dispara al pulsar (el release llega sin el flag .option).
         NotchContext.shared.quickNote.installHotKey { [weak self] in
             if self?.windowController?.isVisible != true { self?.showPanel() }
+            self?.windowController?.takeFocus()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
                 NotificationCenter.default.post(name: .notchShowTab, object: "notes")
             }
@@ -759,6 +764,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     private func toggleCommandPalette() {
         if windowController?.isVisible != true { showPanel() }
+        windowController?.takeFocus()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
             NotificationCenter.default.post(name: .notchToggleCommandPalette, object: nil)
         }

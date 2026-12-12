@@ -110,6 +110,14 @@ final class NotchWindowController {
     }
     func toggle(anchorX: CGFloat? = nil, topY: CGFloat? = nil) { visible ? hide() : show(anchorX: anchorX, topY: topY) }
 
+    /// Toma el foco (solo invocación explícita: hotkey, menú, paleta).
+    /// El hover NO llama aquí: el panel no roba foco al pasar el ratón.
+    /// Sin esto, ⌘K y los campos solo responden tras pinchar el panel.
+    func takeFocus() {
+        NSApp.activate(ignoringOtherApps: true)
+        panel.makeKeyAndOrderFront(nil)
+    }
+
     /// Aparece deslizándose desde el notch con una curva suave de
     /// deceleración larga (sin el golpe del easeOut corto): caída de
     ///10 pt + fundido en0,42 s.
