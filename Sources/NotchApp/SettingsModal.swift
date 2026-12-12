@@ -190,22 +190,26 @@ struct SettingsModalView: View {
     private static let searchIndex: [(SettingsPage, [String])] = [
         (.general, ["inicio", "home", "marca", "enlaces", "idioma", "language",
                     "español", "english", "arranque", "login", "versión", "version",
-                    "salir", "cerrar", "quit", "terminar", "proceso", "kill"]),
+                    "salir", "cerrar", "quit", "terminar", "proceso", "kill",
+                    "github", "incidencias", "issues"]),
         (.permissions, ["permiso", "permisos", "accesibilidad", "accessibility",
                         "input monitoring", "calendario", "ubicación", "notificaciones",
                         "privacidad", "onboarding", "guía", "guide"]),
         (.appearance, ["color", "colores", "tema", "acento", "opacidad", "vidrio",
                        "liquid", "glass", "pestañas", "pestaña", "orden", "navbar"]),
-        (.behavior, ["comportamiento", "clic", "ratón", "hover", "portapapeles",
-                     "clipboard", "copiar", "obsidian", "vault", "nota"]),
-        (.shortcuts, ["atajo", "atajos", "shortcut", "teclado", "tecla", "hotkey", "⌘"]),
+        (.behavior, ["comportamiento", "clic", "ratón", "hover", "obsidian",
+                     "vault", "nota", "retardo", "altura", "panel"]),
+        (.shortcuts, ["atajo", "atajos", "shortcut", "teclado", "tecla", "hotkey", "⌘",
+                      "portapapeles", "clipboard", "copiar", "pegar", "paste",
+                      "historial", "win+v"]),
         (.alerts, ["aviso", "avisos", "alerta", "notificación", "notificaciones",
                    "toast", "recordatorio", "telegram", "whatsapp", "duración", "duracion"]),
         (.connections, ["conexión", "conexion", "calendario", "agenda", "google",
                         "outlook", "ubicación", "ubicacion", "clima", "música",
                         "musica", "music", "spotify", "fuente"]),
         (.data, ["datos", "borrar", "exportar", "retención", "retencion",
-                 "almacenamiento", "disco", "privacidad", "términos", "terminos", "acerca"]),
+                 "almacenamiento", "disco", "actualizar", "desinstalar",
+                 "términos", "terminos", "legal"]),
         (.news, ["novedades", "news", "cambio", "qué hay de nuevo"]),
     ]
 
@@ -255,25 +259,25 @@ struct SettingsModalView: View {
 
     // MARK: - Sidebar
 
-    /// Grupos del sidebar: apartados temáticos.
+    /// Grupos del sidebar, en orden de uso: lo que se toca cada día
+    /// (Principal), el teclado y los avisos (Control), lo que conecta
+    /// con el sistema (Sistema) y, al final, qué hay de nuevo.
     private enum NavGroup: CaseIterable {
-        case general, interface, links, alerts, data
+        case main, control, system, info
         var pages: [SettingsPage] {
             switch self {
-            case .general: return [.general, .permissions, .news]
-            case .interface: return [.appearance, .behavior]
-            case .links: return [.shortcuts, .connections]
-            case .alerts: return [.alerts]
-            case .data: return [.data]
+            case .main: return [.general, .appearance, .behavior]
+            case .control: return [.shortcuts, .alerts]
+            case .system: return [.permissions, .connections, .data]
+            case .info: return [.news]
             }
         }
         var titleKey: String {
             switch self {
-            case .general: return "set.grp.general"
-            case .interface: return "set.grp.interface"
-            case .links: return "set.grp.links"
-            case .alerts: return "set.grp.alerts"
-            case .data: return "set.grp.data"
+            case .main: return "set.grp.main"
+            case .control: return "set.grp.control"
+            case .system: return "set.grp.system"
+            case .info: return "set.grp.info"
             }
         }
     }
@@ -413,9 +417,9 @@ struct SettingsModalView: View {
             .font(.notchMono(8))
             .foregroundStyle(settings.accent.opacity(0.85))
             .kerning(1.2)
-            .padding(.horizontal, 16)
-            .padding(.top, 10)
-            .padding(.bottom, 3)
+            .padding(.horizontal, 14)
+            .padding(.top, 12)
+            .padding(.bottom, 4)
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityAddTraits(.isHeader)
     }
@@ -440,6 +444,7 @@ struct SettingsModalView: View {
                 Text(tr(p.titleKey))
                     .font(.system(size: 12, weight: sel ? .semibold : .regular))
                     .foregroundStyle(sel ? .white : Color.white.opacity(0.8))
+                    .lineLimit(1).minimumScaleFactor(0.85)
                 Spacer()
                 if sel {
                     Image(systemName: "checkmark")
@@ -473,7 +478,7 @@ struct SettingsModalView: View {
             }
         }
         .onHover { h in if h { hoveredPage = p } else if hoveredPage == p { hoveredPage = nil } }
-        .padding(.horizontal, 8)
+        .padding(.horizontal, 14)
         .padding(.vertical, 1)
         .accessibilityLabel(tr(p.titleKey))
         .accessibilityAddTraits(sel ? [.isSelected] : [])
@@ -509,12 +514,17 @@ struct SettingsModalView: View {
                         .minimumScaleFactor(0.75)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 4)
-                    if update == .checking || update == .working {
-                        ProgressView().scaleEffect(0.55).frame(width: 14, height: 14)
+                    // Hueco fijo: el spinner aparece/desaparece sin
+                    // que la fila salte de ancho.
+                    Group {
+                        if update == .checking || update == .working {
+                            ProgressView().scaleEffect(0.55)
+                        }
                     }
+                    .frame(width: 14, height: 14)
                 }
-                .padding(.horizontal, 9).padding(.vertical, 7)
-                .frame(minHeight: 26)
+                .padding(.horizontal, 10).padding(.vertical, 7)
+                .frame(minHeight: 32)
                 .background(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .fill(Color.white.opacity(0.05))
@@ -530,17 +540,18 @@ struct SettingsModalView: View {
             .accessibilityLabel(tr("set.updateCheck"))
             .accessibilityHint(updateStatusText)
             Button { confirmQuit() } label: {
-                HStack(spacing: 7) {
+                HStack(spacing: 8) {
                     Image(systemName: "power")
                         .font(.system(size: 9, weight: .bold))
                         .foregroundStyle(Color(hex: "E0574B"))
+                        .frame(width: 18)
                     Text(tr("set.quit"))
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(Color.white.opacity(0.85))
                     Spacer()
                 }
                 .padding(.horizontal, 10).padding(.vertical, 7)
-                .frame(minHeight: 30)
+                .frame(minHeight: 32)
                 .background(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .fill(Color.white.opacity(0.06))
@@ -554,9 +565,10 @@ struct SettingsModalView: View {
             .buttonStyle(.plain)
             .accessibilityLabel(tr("set.quit"))
             .accessibilityHint(tr("set.quitSub"))
-            HStack(spacing: 6) {
+            HStack(spacing: 8) {
                 Circle().fill(Color.green).frame(width: 7, height: 7)
                     .shadow(color: Color.green.opacity(0.6), radius: 4)
+                    .frame(width: 18)
                 Text(tr("set.local"))
                     .font(.notchMono(8))
                     .foregroundStyle(Color.white.opacity(0.55))
@@ -577,9 +589,10 @@ struct SettingsModalView: View {
     private func statusRow(ok: Bool, label: String, target: SettingsPage) -> some View {
         let tint = ok ? Color.green : Color(hex: "F2B33D")
         return Button { page = target } label: {
-            HStack(spacing: 6) {
+            HStack(spacing: 8) {
                 Circle().fill(tint).frame(width: 7, height: 7)
                     .shadow(color: tint.opacity(0.55), radius: 3)
+                    .frame(width: 18)
                 Text(label)
                     .font(.notchMono(9))
                     .foregroundStyle(Color.white.opacity(0.8))
@@ -592,8 +605,8 @@ struct SettingsModalView: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
             }
-            .padding(.horizontal, 9).padding(.vertical, 7)
-            .frame(minHeight: 26)
+            .padding(.horizontal, 10).padding(.vertical, 7)
+            .frame(minHeight: 32)
             .background(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(Color.white.opacity(0.05))
@@ -686,24 +699,28 @@ struct SettingsModalView: View {
     }
 
     private var pageSubtitle: String {
-        switch page {
-        case .general: return NotchNews.version
-        default: return tr("set.subtitle")
-        }
+        // General lleva la versión; el resto, qué hay en la página
+        // (antes todas decían «Todo se aplica al instante»).
+        page == .general ? NotchNews.version : tr("set.sub.\(page.rawValue)")
     }
 
     // MARK: - General
 
-    /// Lo esencial junto: marca y enlaces, idioma y arranque. La
-    /// fuente de música se fue a Conexiones (es una conexión, no una
-    /// preferencia general).
+    /// Lo esencial junto: presentación, idioma y arranque. La
+    /// fuente de música vive en Conexiones (es una conexión, no una
+    /// preferencia general); «Terminar NOTCH» está en el pie del
+    /// sidebar, visible siempre.
     private var generalPage: some View {
         VStack(spacing: 12) {
             homePage
             languagePage
-            // «Abrir al iniciar sesión» vive en Comportamiento: es
-            // una conducta, no una preferencia general. Y «Terminar
-            // NOTCH» está en el pie del sidebar, visible siempre.
+            SettingsCard(label: tr("set.startup"), icon: "power", accent: settings.accent) {
+                IconToggleRow(icon: "power", label: tr("set.login"), subtitle: tr("set.loginSub"),
+                              isOn: $launchLogin, accent: settings.accent) {
+                    LaunchAtLogin.set(launchLogin)
+                    launchLogin = LaunchAtLogin.isEnabled()
+                }
+            }
         }
     }
 
@@ -712,99 +729,98 @@ struct SettingsModalView: View {
     private var permissionsPage: some View {
         VStack(spacing: 12) {
             SettingsCard(label: tr("perm.guide"), icon: "checkmark.shield.fill", accent: settings.accent) {
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(spacing: 2) {
                     Text(tr("perm.guideSub"))
                         .font(.caption2)
                         .foregroundStyle(Color.white.opacity(0.55))
                         .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, SetL.rowH)
+                        .padding(.bottom, 4)
                     let allOk = axTrusted && inputMonitoringOk
                         && (calService.auth == .granted || !settings.useSystemCalendar)
                         && (settings.useLocation || true) // location is optional
                         && (notifGranted == true || !settings.remindersEnabled)
-                    HStack(spacing: 6) {
+                    HStack(spacing: 10) {
                         Image(systemName: allOk ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                            .font(.system(size: 13))
                             .foregroundStyle(allOk ? Color(hex: "2FBF71") : .orange)
+                            .frame(width: SetL.icon, alignment: .center)
                         Text(allOk ? tr("perm.allOk") : tr("perm.somePending"))
                             .font(.caption2)
                             .foregroundStyle(Color.white.opacity(0.7))
+                        Spacer()
+                    }
+                    .padding(.horizontal, SetL.rowH)
+                    .padding(.bottom, 6)
+                    Divider().background(Color.white.opacity(0.07))
+                    permRow(icon: "accessibility", title: tr("perm.ax"), desc: tr("perm.axDesc"),
+                            ok: axTrusted, action: tr("set.openSettings")) {
+                        openPrivacyPane("Privacy_Accessibility")
+                    }
+                    Divider().background(Color.white.opacity(0.07))
+                    permRow(icon: "keyboard.badge.eye", title: tr("perm.input"), desc: tr("perm.inputDesc"),
+                            ok: inputMonitoringOk, action: tr("set.openSettings")) {
+                        openPrivacyPane("Privacy_ListenEvent")
+                    }
+                    Divider().background(Color.white.opacity(0.07))
+                    permRow(icon: "calendar", title: tr("perm.cal"), desc: tr("perm.calDesc"),
+                            ok: calService.auth == .granted,
+                            action: calService.auth == .granted ? tr("set.openSettings") : tr("perm.request")) {
+                        if calService.auth == .granted { openPrivacyPane("Privacy_Calendars") }
+                        else { CalService.shared.requestAccess() }
+                    }
+                    Divider().background(Color.white.opacity(0.07))
+                    permRow(icon: "location.fill", title: tr("perm.loc"), desc: tr("perm.locDesc"),
+                            ok: settings.useLocation,
+                            action: settings.useLocation ? tr("set.openSettings") : tr("set.on")) {
+                        if settings.useLocation { openPrivacyPane("Privacy_LocationServices") }
+                        else { settings.useLocation = true }
+                    }
+                    Divider().background(Color.white.opacity(0.07))
+                    permRow(icon: "bell.badge.fill", title: tr("perm.notif"), desc: tr("perm.notifDesc"),
+                            ok: notifGranted == true, action: tr("set.openSettings")) {
+                        openPrivacyPane("Notifications")
                     }
                 }
             }
-
-            SettingsCard(label: tr("perm.ax"), icon: "accessibility", accent: settings.accent) {
-                permRow(
-                    ok: axTrusted,
-                    desc: tr("perm.axDesc"),
-                    action: tr("perm.open"),
-                    actionFn: { openPrivacyPane("Privacy_Accessibility") }
-                )
-            }
-
-            SettingsCard(label: tr("perm.input"), icon: "keyboard.badge.eye", accent: settings.accent) {
-                permRow(
-                    ok: inputMonitoringOk,
-                    desc: tr("perm.inputDesc"),
-                    action: tr("perm.open"),
-                    actionFn: { openPrivacyPane("Privacy_ListenEvent") }
-                )
-            }
-
-            SettingsCard(label: tr("perm.cal"), icon: "calendar", accent: settings.accent) {
-                let ok = calService.auth == .granted
-                permRow(
-                    ok: ok,
-                    desc: tr("perm.calDesc"),
-                    action: ok ? tr("perm.open") : tr("perm.request"),
-                    actionFn: {
-                        if ok { openPrivacyPane("Privacy_Calendars") }
-                        else { CalService.shared.requestAccess() }
-                    }
-                )
-            }
-
-            SettingsCard(label: tr("perm.loc"), icon: "location.fill", accent: settings.accent) {
-                let ok = settings.useLocation
-                permRow(
-                    ok: ok,
-                    desc: tr("perm.locDesc"),
-                    action: ok ? tr("perm.open") : tr("set.on"),
-                    actionFn: {
-                        if ok { openPrivacyPane("Privacy_LocationServices") }
-                        else { settings.useLocation = true }
-                    }
-                )
-            }
-
-            SettingsCard(label: tr("perm.notif"), icon: "bell.badge.fill", accent: settings.accent) {
-                permRow(
-                    ok: notifGranted == true,
-                    desc: tr("perm.notifDesc"),
-                    action: tr("perm.open"),
-                    actionFn: { openPrivacyPane("Notifications") }
-                )
-            }
+            // La privacidad se explica junto a los permisos que la tocan.
+            aboutPage
         }
         .onAppear { refreshPermissionStatuses() }
     }
 
-    private func permRow(ok: Bool, desc: String, action: String, actionFn: @escaping () -> Void) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(ok ? Color(hex: "2FBF71") : Color.orange)
-                    .frame(width: 8, height: 8)
-                Text(ok ? tr("perm.status.ok") : tr("perm.status.pending"))
-                    .font(.notchMono(9))
-                    .foregroundStyle(ok ? Color(hex: "2FBF71") : .orange)
-                Spacer()
-                Button(action) { actionFn() }
-                    .buttonStyle(NotchGhostButton(size: .small, tint: settings.accent))
+    /// Fila de permiso con la retícula común: icono, título+descripción,
+    /// estado (columna fija) y botón (columna fija a la derecha).
+    private func permRow(icon: String, title: String, desc: String, ok: Bool,
+                         action: String, actionFn: @escaping () -> Void) -> some View {
+        HStack(spacing: 10) {
+            SetIconBox(icon: icon, accent: settings.accent, on: ok)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Color.white.opacity(0.9))
+                Text(desc)
+                    .font(.caption2)
+                    .foregroundStyle(Color.white.opacity(0.45))
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            Text(desc)
-                .font(.caption2)
-                .foregroundStyle(Color.white.opacity(0.55))
-                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            Text(ok ? tr("perm.status.ok") : tr("perm.status.pending"))
+                .font(.notchMono(9))
+                .foregroundStyle(ok ? Color(hex: "2FBF71") : .orange)
+                .lineLimit(1).minimumScaleFactor(0.75)
+                .padding(.horizontal, 7).padding(.vertical, 2)
+                .background(Capsule().fill(ok ? Color(hex: "2FBF71").opacity(0.12) : Color.orange.opacity(0.12)))
+                .frame(width: SetL.statusW, alignment: .center)
+            Button(action: actionFn) {
+                Text(action).lineLimit(1).minimumScaleFactor(0.8)
+            }
+            .buttonStyle(NotchGhostButton(size: .small, tint: settings.accent))
+                .frame(width: SetL.actionW, alignment: .trailing)
         }
+        .padding(.horizontal, SetL.rowH).padding(.vertical, SetL.rowV)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(title): \(ok ? tr("perm.status.ok") : tr("perm.status.pending"))")
     }
 
     private func refreshPermissionStatuses() {
@@ -888,46 +904,46 @@ struct SettingsModalView: View {
                     .padding(.horizontal, 12).padding(.vertical, 8)
                     .background(Capsule().fill(Color.black.opacity(0.5)).stroke(Color.white.opacity(0.12), lineWidth: 1))
                 }
-                .padding(.top, 2)
+                .padding(.top, 8).padding(.horizontal, SetL.rowH)
             }
             SettingsCard(label: tr("set.opacity"), icon: "circle.lefthalf.filled", accent: settings.accent) {
-                HStack {
-                    Text("\(Int(settings.panelOpacity * 100))%")
-                        .font(.notchMono(16)).foregroundStyle(settings.accent).monospacedDigit()
-                        .frame(width: 56, alignment: .leading)
-                    Slider(value: $settings.panelOpacity, in: 0.55...0.95, step: 0.01)
-                        .tint(settings.accent)
-                }
-                HStack(spacing: 6) {
-                    ForEach(opacityPresets, id: \.self) { v in
-                        PresetPill(label: opacityLabel(v), selected: isOpacityPreset(v), accent: settings.accent) {
-                            settings.panelOpacity = v
-                        }
+                VStack(spacing: 2) {
+                    HStack(spacing: 10) {
+                        Text("\(Int(settings.panelOpacity * 100))%")
+                            .font(.notchMono(16)).foregroundStyle(settings.accent).monospacedDigit()
+                            .frame(width: 56, alignment: .leading)
+                        Slider(value: $settings.panelOpacity, in: 0.55...0.95, step: 0.01)
+                            .tint(settings.accent)
                     }
-                    Spacer()
-                    // Barra que simula el fondo del panel (mismo
-                    // material: base de vidrio + negro a todo cubre).
-                    RoundedRectangle(cornerRadius: 4)
-                        .fill(Color.white.opacity(0.45))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 4)
-                                .fill(Color.black.opacity(settings.panelOpacity))
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 4)
-                                .stroke(Color.white.opacity(0.2), lineWidth: 1)
-                        )
-                        .frame(width: 90, height: 18)
-                        .overlay(Text("abc").font(.notchMono(8)).foregroundStyle(.white.opacity(0.8)))
+                    .padding(.horizontal, SetL.rowH)
+                    HStack(spacing: 6) {
+                        ForEach(opacityPresets, id: \.self) { v in
+                            PresetPill(label: opacityLabel(v), selected: isOpacityPreset(v), accent: settings.accent) {
+                                settings.panelOpacity = v
+                            }
+                        }
+                        Spacer()
+                        RoundedRectangle(cornerRadius: 4)
+                            .fill(Color.white.opacity(0.45))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 4)
+                                    .fill(Color.black.opacity(settings.panelOpacity))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 4)
+                                    .stroke(Color.white.opacity(0.2), lineWidth: 1)
+                            )
+                            .frame(width: 90, height: 18)
+                            .overlay(Text("abc").font(.notchMono(8)).foregroundStyle(.white.opacity(0.8)))
+                    }
+                    .padding(.horizontal, SetL.rowH)
+                    .padding(.vertical, SetL.rowV)
+                    Divider().background(Color.white.opacity(0.07))
+                    IconToggleRow(icon: "drop.halffull",
+                                  label: tr("set.liquid").capitalized,
+                                  subtitle: tr("set.liquidSub"),
+                                  isOn: $settings.liquidGlass, accent: settings.accent) {}
                 }
-            }
-            // Modo Liquid Glass de Apple (emulado): brillos de cristal
-            // en el panel y en todas las tarjetas.
-            SettingsCard(label: tr("set.liquid"), icon: "drop.fill", accent: settings.accent) {
-                IconToggleRow(icon: "drop.halffull",
-                              label: tr("set.liquid").capitalized,
-                              subtitle: tr("set.liquidSub"),
-                              isOn: $settings.liquidGlass, accent: settings.accent) {}
             }
             tabsPage
         }
@@ -968,6 +984,7 @@ struct SettingsModalView: View {
                             settings.move(id, by: -1)
                         } label: {
                             Image(systemName: "chevron.up").font(.system(size: 9, weight: .bold))
+                                .frame(width: 22, height: 22)
                         }
                         .buttonStyle(.plain).foregroundStyle(Color.white.opacity(0.5))
                         .disabled(settings.tabOrder.first == id)
@@ -975,6 +992,7 @@ struct SettingsModalView: View {
                             settings.move(id, by: 1)
                         } label: {
                             Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold))
+                                .frame(width: 22, height: 22)
                         }
                         .buttonStyle(.plain).foregroundStyle(Color.white.opacity(0.5))
                         .disabled(settings.tabOrder.last == id)
@@ -985,7 +1003,7 @@ struct SettingsModalView: View {
                         .toggleStyle(NotchToggleStyle(color: settings.accent, mini: true))
                         .labelsHidden()
                     }
-                    .padding(.vertical, 5).padding(.horizontal, 8)
+                    .padding(.horizontal, SetL.rowH).padding(.vertical, SetL.rowV)
                     .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.white.opacity(visible ? 0.05 : 0.02)))
                 }
             }
@@ -994,10 +1012,9 @@ struct SettingsModalView: View {
 
     // MARK: - Comportamiento
 
-    /// Comportamiento (rediseñado desde cero): primero CÓMO reacciona
-    /// el panel (ratón, retardo, tamaño), después cuándo arranca y
-    /// qué contesta solo; al final, los datos ajenos (portapapeles,
-    /// vault). «Abrir al iniciar sesión» vive aquí: es conducta.
+    /// Comportamiento: cómo reacciona el panel (ratón, retardo,
+    /// tamaño), qué contesta solo y el vault de notas. El arranque
+    /// vive en General y el portapapeles en Atajos, junto a su atajo.
     private var behaviorPage: some View {
         VStack(spacing: 12) {
             //1 · Interacción con el notch.
@@ -1010,23 +1027,15 @@ struct SettingsModalView: View {
                     Divider().background(Color.white.opacity(0.07))
                     // Cuánto debe quedarse el ratón antes de abrir
                     // (0 = el histéresis base de0,24 s).
-                    DurationRow(label: tr("set.hoverDelay"), value: $settings.hoverDelay,
+                    DurationRow(icon: "timer", label: tr("set.hoverDelay"), value: $settings.hoverDelay,
                                 range: 0...3, step: 1, accent: settings.accent, suffix: " s")
                     Divider().background(Color.white.opacity(0.07))
                     // Por encima de esta altura el contenido hace scroll.
-                    DurationRow(label: tr("set.panelMax"), value: $settings.panelMaxHeight,
+                    DurationRow(icon: "rectangle.topthird.inset.filled", label: tr("set.panelMax"), value: $settings.panelMaxHeight,
                                 range: 240...560, step: 20, accent: settings.accent, suffix: " pt")
                 }
             }
-            //2 · Arranque.
-            SettingsCard(label: tr("set.startup"), icon: "power", accent: settings.accent) {
-                IconToggleRow(icon: "power", label: tr("set.login"), subtitle: tr("set.loginSub"),
-                              isOn: $launchLogin, accent: settings.accent) {
-                    LaunchAtLogin.set(launchLogin)
-                    launchLogin = LaunchAtLogin.isEnabled()
-                }
-            }
-            //3 · Respuesta automática a los agentes.
+            //2 · Respuesta automática a los agentes.
             SettingsCard(label: tr("set.autosend"), icon: "paperplane.fill", accent: settings.accent) {
                 VStack(spacing: 6) {
                     IconToggleRow(icon: "bolt.fill", label: tr("set.autosend"), subtitle: tr("set.autosendSub"), isOn: $autoSend, accent: settings.accent) {
@@ -1036,17 +1045,10 @@ struct SettingsModalView: View {
                         ReplyService.shared.autoSendEnabled = autoSend
                         trustState = ReplyService.shared.isTrusted
                     }
-                    HStack {
-                        Circle().fill(trustState ? Color.green : Color.orange).frame(width: 7, height: 7)
-                        Text(trustState ? tr("set.trustOk") : tr("set.trustPending"))
-                            .font(.notchMono(9)).foregroundStyle(Color.white.opacity(0.5))
-                        Spacer()
-                    }
+                    TrustStatusRow(ok: trustState)
                 }
             }
-            //4 · Portapapeles local.
-            clipboardPage
-            //5 · Notas: vault de Obsidian.
+            //3 · Notas: vault de Obsidian.
             SettingsCard(label: tr("set.vault"), icon: "folder.fill", accent: settings.accent) {
                 NotchTextField(
                     placeholder: tr("set.vaultPh"), text: $vaultPath,
@@ -1085,16 +1087,21 @@ struct SettingsModalView: View {
             // Apartado: cuánto dura cada aviso.
             SettingsCard(label: tr("set.durations"), icon: "stopwatch.fill", accent: settings.accent) {
                 VStack(spacing: 2) {
-                    DurationRow(label: tr("set.durSong"), value: $settings.songToastSeconds, accent: settings.accent)
+                    DurationRow(icon: "music.note", label: tr("set.durSong"), value: $settings.songToastSeconds, accent: settings.accent)
                     Divider().background(Color.white.opacity(0.07))
-                    DurationRow(label: tr("set.durAgent"), value: $settings.agentToastSeconds, accent: settings.accent)
+                    DurationRow(icon: "checkmark.circle.fill", label: tr("set.durAgent"), value: $settings.agentToastSeconds, accent: settings.accent)
                     Divider().background(Color.white.opacity(0.07))
-                    DurationRow(label: tr("set.durWait"), value: $settings.waitToastSeconds, range: 3...15, accent: settings.accent)
+                    DurationRow(icon: "hand.raised.fill", label: tr("set.durWait"), value: $settings.waitToastSeconds, range: 3...15, accent: settings.accent)
                 }
             }
             // Notificaciones externas: Telegram (envía) y WhatsApp (abre).
             SettingsCard(label: tr("set.notifExt"), icon: "paperplane.fill", accent: settings.accent) {
                 VStack(alignment: .leading, spacing: 10) {
+                    IconToggleRow(icon: "paperplane.fill", label: tr("set.tgTitle"),
+                                  isOn: Binding(get: { ExternalNotify.shared.tgEnabled },
+                                                set: { ExternalNotify.shared.tgEnabled = $0 }),
+                                  accent: settings.accent) {}
+                    Divider().background(Color.white.opacity(0.07))
                     HStack(spacing: 6) {
                         NotchTextField(
                             placeholder: tr("set.tgToken"), text: $tgToken,
@@ -1116,11 +1123,8 @@ struct SettingsModalView: View {
                             }
                         }
                         Spacer()
-                        Toggle("", isOn: Binding(get: { ExternalNotify.shared.tgEnabled },
-                                                 set: { ExternalNotify.shared.tgEnabled = $0 }))
-                            .toggleStyle(NotchToggleStyle(color: settings.accent, mini: true))
-                            .labelsHidden()
                     }
+                    .padding(.horizontal, SetL.rowH)
                     Divider().background(Color.white.opacity(0.07))
                     // Qué eventos salen por Telegram.
                     IconToggleRow(icon: "checkmark.circle.fill", label: tr("set.agentToast"),
@@ -1149,6 +1153,7 @@ struct SettingsModalView: View {
                             .buttonStyle(NotchGhostButton(size: .small, tint: settings.accent))
                         Spacer()
                     }
+                    .padding(.leading, SetL.icon + SetL.rowH + 10)
                     Text(tr("set.notifHint"))
                         .font(.caption2)
                         .foregroundStyle(Color.white.opacity(0.5))
@@ -1179,36 +1184,34 @@ struct SettingsModalView: View {
     // MARK: - Portapapeles
 
     private var clipboardPage: some View {
-        VStack(spacing: 12) {
-            SettingsCard(label: tr("set.clipboard"), icon: "clipboard.fill", accent: settings.accent) {
-                VStack(spacing: 2) {
-                    IconToggleRow(icon: "doc.on.clipboard.fill", label: tr("set.clipAutoPaste"), subtitle: tr("set.clipAutoPasteSub"), isOn: $settings.clipAutoPaste, accent: settings.accent) {
-                        if settings.clipAutoPaste, !ReplyService.shared.isTrusted {
-                            ReplyService.shared.requestTrust()
-                        }
-                        trustState = ReplyService.shared.isTrusted
+        SettingsCard(label: tr("set.clipboard"), icon: "clipboard.fill", accent: settings.accent) {
+            VStack(spacing: 2) {
+                IconToggleRow(icon: "doc.on.clipboard.fill", label: tr("set.clipAutoPaste"), subtitle: tr("set.clipAutoPasteSub"), isOn: $settings.clipAutoPaste, accent: settings.accent) {
+                    if settings.clipAutoPaste, !ReplyService.shared.isTrusted {
+                        ReplyService.shared.requestTrust()
                     }
-                    HStack {
-                        Circle().fill(trustState ? Color.green : Color.orange).frame(width: 7, height: 7)
-                        Text(trustState ? tr("set.trustOk") : tr("set.trustPending"))
-                            .font(.notchMono(9)).foregroundStyle(Color.white.opacity(0.5))
-                        Spacer()
-                    }
-                    Divider().background(Color.white.opacity(0.07))
-                    DurationRow(label: tr("set.clipMax"), value: $settings.clipMax, range: 10...100, step: 5, accent: settings.accent, suffix: "")
+                    trustState = ReplyService.shared.isTrusted
                 }
-            }
-            // Apartado: permiso de entrada (atajo global).
-            SettingsCard(label: tr("set.inputPerm"), icon: "keyboard.fill", accent: settings.accent) {
-                HStack {
+                TrustStatusRow(ok: trustState)
+                Divider().background(Color.white.opacity(0.07))
+                DurationRow(icon: "list.number", label: tr("set.clipMax"), value: $settings.clipMax, range: 10...100, step: 5, accent: settings.accent, suffix: "")
+                Divider().background(Color.white.opacity(0.07))
+                // Permiso de entrada para el atajo global, como una
+                // fila más (antes una tarjeta entera para una línea).
+                HStack(spacing: 10) {
+                    SetIconBox(icon: "keyboard.fill", accent: settings.accent, on: inputMonitoringOk)
                     Text(tr("set.inputMon"))
                         .font(.caption2)
                         .foregroundStyle(Color.white.opacity(0.55))
                         .fixedSize(horizontal: false, vertical: true)
-                    Spacer()
-                    Button(tr("set.openSettings")) { openPrivacySettings() }
-                        .controlSize(.small).buttonStyle(NotchGhostButton(size: .small, tint: settings.accent))
+                    Spacer(minLength: 8)
+                    Button(action: openPrivacySettings) {
+                        Text(tr("set.openSettings")).lineLimit(1).minimumScaleFactor(0.8)
+                    }
+                    .buttonStyle(NotchGhostButton(size: .small, tint: settings.accent))
+                        .frame(width: SetL.actionW, alignment: .trailing)
                 }
+                .padding(.horizontal, SetL.rowH).padding(.vertical, SetL.rowV)
             }
         }
     }
@@ -1238,8 +1241,23 @@ struct SettingsModalView: View {
                             Divider().background(Color.white.opacity(0.07))
                         }
                     }
+                    Divider().background(Color.white.opacity(0.07))
+                    // La nota rápida (⌥ derecho) no es configurable:
+                    // una fila más de la misma tarjeta, no una tarjeta
+                    // entera para una línea de texto.
+                    HStack(spacing: 10) {
+                        SetIconBox(icon: "hand.raised.fill", accent: settings.accent)
+                        Text(tr("set.hkNoteSub"))
+                            .font(.caption2)
+                            .foregroundStyle(Color.white.opacity(0.55))
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer()
+                    }
+                    .padding(.horizontal, SetL.rowH).padding(.vertical, SetL.rowV)
                 }
             }
+            // El portapapeles vive con su atajo (antes en Comportamiento).
+            clipboardPage
             // Crear atajos: lanza la app Atajos de macOS con las
             // acciones de NOTCH (App Intents) disponibles para encadenar.
             SettingsCard(label: tr("set.hkCreate"), icon: "plus.circle.fill", accent: settings.accent) {
@@ -1264,12 +1282,6 @@ struct SettingsModalView: View {
                             .buttonStyle(NotchGhostButton(size: .small, tint: settings.accent))
                     }
                 }
-            }
-            SettingsCard(label: tr("set.hkNote"), icon: "hand.raised.fill", accent: settings.accent) {
-                Text(tr("set.hkNoteSub"))
-                    .font(.caption2)
-                    .foregroundStyle(Color.white.opacity(0.55))
-                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .onDisappear { stopKeyRecording() }
@@ -1303,44 +1315,43 @@ struct SettingsModalView: View {
         )
         let key = settings.globalHotkeys[action.rawValue] ?? action.defaultKey
         let recording = recordingAction == action
-        return VStack(spacing: 4) {
-            HStack(spacing: 8) {
-                Image(systemName: action.icon)
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(settings.accent)
-                    .frame(width: 22, height: 22)
-                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(settings.accent.opacity(0.14)))
-                Text(tr(action.titleKey))
-                    .font(.caption)
-                    .foregroundStyle(Color.white.opacity(0.85))
-                Spacer()
-                Toggle("", isOn: enabled)
-                    .toggleStyle(NotchToggleStyle(color: settings.accent, mini: true))
-                    .labelsHidden()
+        // Una sola línea con columnas fijas (tecla, Asignar, Quitar y
+        // toggle): antes la segunda línea se indentaba a mano y cada
+        // botón cambiaba de sitio según tuviera tecla o no.
+        return HStack(spacing: 8) {
+            SetIconBox(icon: action.icon, accent: settings.accent, on: enabled.wrappedValue)
+            Text(tr(action.titleKey))
+                .font(.caption)
+                .foregroundStyle(Color.white.opacity(0.85))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Text(hotkeyLabel(action: action, key: key))
+                .font(.notchMono(10))
+                .foregroundStyle(settings.accent)
+                .lineLimit(1).minimumScaleFactor(0.7)
+                .padding(.horizontal, 8).padding(.vertical, 3)
+                .background(Capsule().fill(settings.accent.opacity(0.12)))
+                .overlay(Capsule().stroke(settings.accent.opacity(0.35), lineWidth: 1))
+                .frame(width: SetL.keyW, alignment: .center)
+            Button(recording ? tr("set.hkListening") : tr("set.hkSet")) {
+                if recording { stopKeyRecording() } else { startKeyRecording(for: action) }
             }
-            HStack(spacing: 8) {
-                Text(tr("set.hkKey"))
-                    .font(.caption2)
-                    .foregroundStyle(Color.white.opacity(0.45))
-                Text(hotkeyLabel(action: action, key: key))
-                    .font(.notchMono(10))
-                    .foregroundStyle(settings.accent)
-                Spacer()
-                Button(recording ? tr("set.hkListening") : tr("set.hkSet")) {
-                    if recording { stopKeyRecording() } else { startKeyRecording(for: action) }
-                }
-                .buttonStyle(NotchGhostButton(size: .small, tint: settings.accent))
-                if !key.isEmpty {
-                    Button(tr("set.hkClear")) {
-                        settings.globalHotkeys[action.rawValue] = ""
-                        HotkeyManager.shared.reload()
-                    }
-                    .buttonStyle(NotchGhostButton(size: .small, tint: settings.accent))
-                }
+            .buttonStyle(NotchGhostButton(size: .small, tint: settings.accent))
+            .frame(width: 84, alignment: .center)
+            Button(tr("set.hkClear")) {
+                settings.globalHotkeys[action.rawValue] = ""
+                HotkeyManager.shared.reload()
             }
-            .padding(.leading, 30)
+            .buttonStyle(NotchGhostButton(size: .small, tint: settings.accent))
+            .frame(width: 64, alignment: .center)
+            .opacity(key.isEmpty ? 0 : 1)
+            .disabled(key.isEmpty)
+            Toggle("", isOn: enabled)
+                .toggleStyle(NotchToggleStyle(color: settings.accent, mini: true))
+                .labelsHidden()
         }
-        .padding(.vertical, 4)
+        .padding(.horizontal, SetL.rowH).padding(.vertical, SetL.rowV)
     }
 
     private func hotkeyLabel(action: HotkeyAction, key: String) -> String {
@@ -1390,7 +1401,10 @@ struct SettingsModalView: View {
                     }
                     Divider().background(Color.white.opacity(0.07))
                     IconToggleRow(icon: "calendar.badge.checkmark", label: tr("set.useSystemCal"), subtitle: tr("set.useSystemCalSub"), isOn: $settings.useSystemCalendar, accent: settings.accent) {}
-                    Divider().background(Color.white.opacity(0.07))
+                }
+            }
+            SettingsCard(label: tr("set.location"), icon: "location.fill", accent: settings.accent) {
+                VStack(spacing: 2) {
                     ConnRow(
                         icon: "location.fill", title: tr("set.location"), subtitle: tr("set.locationSub"),
                         status: settings.useLocation ? tr("set.on") : tr("set.off"),
@@ -1400,19 +1414,11 @@ struct SettingsModalView: View {
                         settings.useLocation.toggle()
                     }
                     Divider().background(Color.white.opacity(0.07))
-                    // Unidad térmica: ºC o ºF (cambia todo el clima).
-                    HStack(spacing: 8) {
-                        Image(systemName: "thermometer.medium")
-                            .font(.system(size: 11))
-                            .foregroundStyle(settings.accent)
-                            .frame(width: 24, height: 24)
-                            .background(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .fill(settings.accent.opacity(0.14))
-                            )
+                    HStack(spacing: 10) {
+                        SetIconBox(icon: "thermometer.medium", accent: settings.accent)
                         Text(tr("set.tempUnit"))
-                            .font(.caption)
-                            .foregroundStyle(Color.white.opacity(0.7))
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(Color.white.opacity(0.9))
                         Spacer()
                         NotchSegments(
                             selection: $settings.tempUnit,
@@ -1420,7 +1426,7 @@ struct SettingsModalView: View {
                             color: settings.accent
                         )
                     }
-                    .padding(.vertical, 4)
+                    .padding(.horizontal, SetL.rowH).padding(.vertical, SetL.rowV)
                 }
             }
             SettingsCard(label: tr("set.externalCals"), icon: "envelope.fill", accent: settings.accent) {
@@ -1470,14 +1476,23 @@ struct SettingsModalView: View {
     private var dataPage: some View {
         VStack(spacing: 12) {
             SettingsCard(label: tr("set.retention"), icon: "clock.fill", accent: settings.accent) {
-                HStack(spacing: 6) {
-                    ForEach(retentionPresets, id: \.self) { d in
-                        PresetPill(label: tr("set.days", d), selected: Int(settings.historyDays) == d, accent: settings.accent) {
-                            settings.historyDays = Double(d)
+                VStack(spacing: 2) {
+                    HStack(spacing: 10) {
+                        SetIconBox(icon: "clock.fill", accent: settings.accent)
+                        Text(tr("set.retention"))
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(Color.white.opacity(0.9))
+                        Spacer(minLength: 8)
+                        ForEach(retentionPresets, id: \.self) { d in
+                            PresetPill(label: tr("set.days", d), selected: Int(settings.historyDays) == d, accent: settings.accent) {
+                                settings.historyDays = Double(d)
+                            }
                         }
                     }
+                    .padding(.horizontal, SetL.rowH).padding(.vertical, SetL.rowV)
+                    Divider().background(Color.white.opacity(0.07))
+                    DurationRow(icon: "slider.horizontal.3", label: tr("set.retentionCustom"), value: $settings.historyDays, range: 7...365, step: 7, accent: settings.accent, suffix: "")
                 }
-                DurationRow(label: tr("set.retention"), value: $settings.historyDays, range: 7...365, step: 7, accent: settings.accent, suffix: "")
             }
             SettingsCard(label: tr("set.storage"), icon: "externaldrive.fill", accent: settings.accent) {
                 HStack {
@@ -1498,8 +1513,8 @@ struct SettingsModalView: View {
             // Va antes que el texto legal: es lo que se usa, no lo que se lee.
             updateCard
             uninstallCard
-            // Texto legal junto a los datos (antes, dos páginas sueltas).
-            aboutPage
+            // Legal al final de Datos; la privacidad vive en Permisos,
+            // junto a los permisos que la tocan.
             termsPage
         }
     }
@@ -1572,16 +1587,23 @@ struct SettingsModalView: View {
                     case .checking, .working:
                         ProgressView().scaleEffect(0.7).frame(width: 20, height: 20)
                     case .release:
-                        Button(tr("set.updateDo")) { installUpdate() }
-                            .buttonStyle(NotchPrimaryButton(size: .small, color: Color(hex: "2FBF71")))
+                        Button(action: installUpdate) {
+                            Text(tr("set.updateDo")).lineLimit(1).minimumScaleFactor(0.8)
+                        }
+                        .buttonStyle(NotchPrimaryButton(size: .small, color: Color(hex: "2FBF71")))
                     case .commits:
-                        Button(tr("set.updateSee")) { openGitHub() }
-                            .buttonStyle(NotchGhostButton(size: .small, tint: settings.accent))
+                        Button(action: openGitHub) {
+                            Text(tr("set.updateSee")).lineLimit(1).minimumScaleFactor(0.8)
+                        }
+                        .buttonStyle(NotchGhostButton(size: .small, tint: settings.accent))
                     default:
-                        Button(tr("set.updateCheck")) { checkForUpdate() }
-                            .buttonStyle(NotchGhostButton(size: .small, tint: settings.accent))
+                        Button(action: { checkForUpdate() }) {
+                            Text(tr("set.updateCheck")).lineLimit(1).minimumScaleFactor(0.8)
+                        }
+                        .buttonStyle(NotchGhostButton(size: .small, tint: settings.accent))
                     }
                 }
+                .frame(width: 128, alignment: .trailing)
             }
         }
     }
@@ -1599,8 +1621,11 @@ struct SettingsModalView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 8)
-                Button(tr("set.uninstallGo")) { confirmUninstall() }
-                    .buttonStyle(NotchGhostButton(size: .small, tint: Color(hex: "E0574B")))
+                Button(action: confirmUninstall) {
+                    Text(tr("set.uninstallGo")).lineLimit(1).minimumScaleFactor(0.8)
+                }
+                .buttonStyle(NotchGhostButton(size: .small, tint: Color(hex: "E0574B")))
+                    .frame(width: SetL.actionW, alignment: .trailing)
             }
         }
     }
@@ -1780,29 +1805,36 @@ struct SettingsModalView: View {
     /// qué no llegaba nada.
     private var axRow: some View {
         HStack(spacing: 10) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill((axTrusted ? Color.green : Color(hex: "F2B33D")).opacity(0.16))
-                    .frame(width: 28, height: 28)
-                Image(systemName: axTrusted ? "checkmark.shield.fill" : "exclamationmark.shield.fill")
-                    .font(.system(size: 12))
-                    .foregroundStyle(axTrusted ? Color.green : Color(hex: "F2B33D"))
-            }
+            SetIconBox(icon: axTrusted ? "checkmark.shield.fill" : "exclamationmark.shield.fill",
+                       accent: axTrusted ? Color.green : Color(hex: "F2B33D"))
             VStack(alignment: .leading, spacing: 1) {
                 Text(tr(axTrusted ? "set.axOk" : "set.axNeed"))
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(Color.white.opacity(0.9))
                 Text(tr(axTrusted ? "set.axOkSub" : "set.axNeedSub"))
-                    .font(.caption2).foregroundStyle(.secondary)
+                    .font(.caption2).foregroundStyle(Color.white.opacity(0.45))
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Spacer()
-            if !axTrusted {
+            Spacer(minLength: 8)
+            // Hueco fijo: concedido muestra el estado y pendiente el
+            // botón, sin que la fila salte entre ambos estados.
+            if axTrusted {
+                Text(tr("perm.status.ok"))
+                    .font(.notchMono(9))
+                    .foregroundStyle(Color.green)
+                    .lineLimit(1).minimumScaleFactor(0.75)
+                    .padding(.horizontal, 7).padding(.vertical, 2)
+                    .background(Capsule().fill(Color.green.opacity(0.12)))
+                    .frame(width: SetL.statusW, alignment: .center)
+            } else {
                 Button(tr("set.axGrant")) { grantAX() }
                     .buttonStyle(NotchGhostButton(size: .small, tint: Color(hex: "F2B33D")))
+                    .frame(width: SetL.statusW, alignment: .trailing)
             }
         }
-        .padding(.vertical, 2)
+        .padding(.horizontal, SetL.rowH).padding(.vertical, SetL.rowV)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(tr(axTrusted ? "set.axOk" : "set.axNeed")): \(axTrusted ? tr("perm.status.ok") : tr("perm.status.pending"))")
     }
 
     /// Pide el permiso y abre el panel exacto de Ajustes (si la app
@@ -1830,9 +1862,6 @@ struct SettingsModalView: View {
     }
 
     // MARK: - Inicio
-
-    static let featureIcons = ["sparkles", "music.note", "chart.bar", "checklist",
-                               "note.text", "cloud.sun", "timer", "lock.shield"]
 
     private var homePage: some View {
         VStack(spacing: 12) {
@@ -1869,27 +1898,13 @@ struct SettingsModalView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            SettingsCard(label: tr("home.features"), icon: "square.grid.2x2.fill", accent: settings.accent) {
-                LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
-                    ForEach(Array(Self.featureIcons.enumerated()), id: \.offset) { i, icon in
-                        HStack(alignment: .top, spacing: 7) {
-                            Image(systemName: icon)
-                                .font(.system(size: 11))
-                                .foregroundStyle(settings.accent)
-                                .frame(width: 24, height: 24)
-                                .background(RoundedRectangle(cornerRadius: 6).fill(settings.accent.opacity(0.14)))
-                            Text(tr("home.f\(i + 1)"))
-                                .font(.system(size: 11))
-                                .foregroundStyle(Color.white.opacity(0.8))
-                                .lineLimit(2)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Spacer(minLength: 0)
-                        }
-                    }
-                }
-            }
+            // Los enlaces van alineados a la derecha, como el resto
+            // de acciones (antes una tarjeta entera para dos botones
+            // sueltos a la izquierda, y otra de relleno con la lista
+            // de funciones que ya ocupaba la propia página).
             SettingsCard(label: tr("home.links"), icon: "link", accent: settings.accent) {
                 HStack(spacing: 8) {
+                    Spacer()
                     Button { openURL("https://github.com/adrian-9559/NOTCH") } label: {
                         Label("GitHub", systemImage: "link")
                     }
@@ -1898,8 +1913,8 @@ struct SettingsModalView: View {
                         Label(tr("home.issues"), systemImage: "exclamationmark.bubble")
                     }
                     .buttonStyle(NotchGhostButton(size: .small, tint: settings.accent))
-                    Spacer()
                 }
+                .padding(.horizontal, SetL.rowH)
             }
         }
     }
@@ -2106,6 +2121,38 @@ private struct SettingsCard<Content: View>: View {
     }
 }
 
+/// Retícula común de TODAS las filas de Ajustes: icono de 28,
+/// mismo relleno horizontal/vertical y columnas finales de ancho
+/// fijo (estado96, botón88). Con esto, toggles, steppers, botones y
+/// estados caen siempre en la misma columna derecha en vez de que
+/// cada fila tenga su propio padding e icono.
+private enum SetL {
+    static let icon: CGFloat = 28
+    static let rowH: CGFloat = 8
+    static let rowV: CGFloat = 6
+    static let statusW: CGFloat = 96
+    static let actionW: CGFloat = 112
+    static let keyW: CGFloat = 118
+}
+
+/// Caja de icono de fila (28×28): acentuada si la fila está activa.
+private struct SetIconBox: View {
+    var icon: String
+    var accent: Color
+    var on: Bool = true
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(on ? accent.opacity(0.2) : Color.white.opacity(0.06))
+                .frame(width: SetL.icon, height: SetL.icon)
+            Image(systemName: icon)
+                .font(.system(size: 12))
+                .foregroundStyle(on ? accent : Color.white.opacity(0.45))
+        }
+    }
+}
+
 /// Fila con icono + toggle (con hover sutil).
 private struct IconToggleRow: View {
     var icon: String
@@ -2118,14 +2165,7 @@ private struct IconToggleRow: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(isOn ? accent.opacity(0.2) : Color.white.opacity(0.06))
-                    .frame(width: 28, height: 28)
-                Image(systemName: icon)
-                    .font(.system(size: 12))
-                    .foregroundStyle(isOn ? accent : Color.white.opacity(0.45))
-            }
+            SetIconBox(icon: icon, accent: accent, on: isOn)
             VStack(alignment: .leading, spacing: 1) {
                 Text(label).font(.system(size: 12, weight: .medium)).foregroundStyle(Color.white.opacity(0.9))
                 if let subtitle {
@@ -2138,7 +2178,7 @@ private struct IconToggleRow: View {
                 .labelsHidden()
                 .onChange(of: isOn) { _ in onChange() }
         }
-        .padding(.horizontal, 8).padding(.vertical, 5)
+        .padding(.horizontal, SetL.rowH).padding(.vertical, SetL.rowV)
         .background(
             RoundedRectangle(cornerRadius: 9, style: .continuous)
                 .fill(hover ? Color.white.opacity(0.045) : Color.clear)
@@ -2147,8 +2187,12 @@ private struct IconToggleRow: View {
     }
 }
 
-/// Stepper con botones −/+ y valor pill.
+/// Stepper con botones −/+ y valor pill. Misma retícula que el resto
+/// de filas (icono 28 + etiqueta + control a la derecha): antes no
+/// tenía icono ni relleno, así que el valor caía en otra columna que
+/// la de los toggles de la misma tarjeta.
 private struct DurationRow: View {
+    var icon: String = "slider.horizontal.3"
     var label: String
     @Binding var value: Double
     var range: ClosedRange<Double> = 2...10
@@ -2157,26 +2201,27 @@ private struct DurationRow: View {
     var suffix: String = "s"
 
     var body: some View {
-        HStack {
+        HStack(spacing: 10) {
+            SetIconBox(icon: icon, accent: accent, on: true)
             Text(label).font(.system(size: 12)).foregroundStyle(Color.white.opacity(0.85))
             Spacer()
             Button { value = max(range.lowerBound, value - step) } label: {
                 Image(systemName: "minus").font(.system(size: 10, weight: .bold))
-                    .frame(width: 22, height: 22)
+                    .frame(width: 24, height: 24)
             }
             .buttonStyle(NotchGhostButton(size: .mini, tint: accent))
             .disabled(value <= range.lowerBound)
             Text("\(Int(value))\(suffix)")
                 .font(.notchMono(12)).foregroundStyle(accent).monospacedDigit()
-                .frame(minWidth: 36)
+                .frame(width: 52, alignment: .center)
             Button { value = min(range.upperBound, value + step) } label: {
                 Image(systemName: "plus").font(.system(size: 10, weight: .bold))
-                    .frame(width: 22, height: 22)
+                    .frame(width: 24, height: 24)
             }
             .buttonStyle(NotchGhostButton(size: .mini, tint: accent))
             .disabled(value >= range.upperBound)
         }
-        .padding(.vertical, 2)
+        .padding(.horizontal, SetL.rowH).padding(.vertical, SetL.rowV)
     }
 }
 
@@ -2193,28 +2238,49 @@ private struct ConnRow: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(ok ? accent.opacity(0.2) : Color.white.opacity(0.06))
-                    .frame(width: 28, height: 28)
-                Image(systemName: icon)
-                    .font(.system(size: 12))
-                    .foregroundStyle(ok ? accent : Color.white.opacity(0.45))
-            }
+            SetIconBox(icon: icon, accent: accent, on: ok)
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).font(.system(size: 12, weight: .medium)).foregroundStyle(Color.white.opacity(0.9))
                 Text(subtitle).font(.caption2).foregroundStyle(Color.white.opacity(0.45))
             }
-            Spacer()
+            Spacer(minLength: 8)
+            // Columnas finales de ancho FIJO: el estado y el botón se
+            // alinean entre filas aunque el texto cambie de largo.
             Text(status)
                 .font(.notchMono(9))
                 .foregroundStyle(ok ? Color.green : Color.white.opacity(0.45))
+                .lineLimit(1).minimumScaleFactor(0.75)
                 .padding(.horizontal, 7).padding(.vertical, 2)
                 .background(Capsule().fill(ok ? Color.green.opacity(0.12) : Color.white.opacity(0.07)))
-            Button(actionTitle, action: action)
-                .buttonStyle(NotchGhostButton(size: .mini, tint: accent))
+                .frame(width: SetL.statusW, alignment: .center)
+            Button(action: action) {
+                Text(actionTitle).lineLimit(1).minimumScaleFactor(0.8)
+            }
+            .buttonStyle(NotchGhostButton(size: .small, tint: accent))
+                .frame(width: SetL.actionW, alignment: .trailing)
         }
-        .padding(.vertical, 4)
+        .padding(.horizontal, SetL.rowH).padding(.vertical, SetL.rowV)
+    }
+}
+
+/// Estado en vivo del permiso de Accesibilidad, con el punto en la
+/// columna del icono (antes dos copias a pulso en tarjetas distintas,
+/// desalineadas respecto a sus toggles).
+private struct TrustStatusRow: View {
+    var ok: Bool
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Circle()
+                .fill(ok ? Color.green : Color.orange)
+                .frame(width: 7, height: 7)
+                .frame(width: SetL.icon, alignment: .center)
+            Text(ok ? tr("set.trustOk") : tr("set.trustPending"))
+                .font(.notchMono(9))
+                .foregroundStyle(Color.white.opacity(0.5))
+            Spacer()
+        }
+        .padding(.horizontal, SetL.rowH).padding(.vertical, 2)
     }
 }
 
@@ -2315,6 +2381,8 @@ private enum NotchNews {
     }
 
     static let releases: [Release] = [
+        Release(version: "v1.6.0", date: "12 dic 2026", bullets: [
+            "news.v160a", "news.v160b", "news.v160c"]),
         Release(version: "v1.5.2", date: "11 dic 2026", bullets: [
             "news.v152a", "news.v152b"]),
         Release(version: "v1.5.1", date: "10 dic 2026", bullets: [
