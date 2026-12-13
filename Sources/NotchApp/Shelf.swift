@@ -290,41 +290,76 @@ extension Notification.Name {
 
 // MARK: - Vista estilo Lumio: dropzone punteada + kept for a day
 
-/// Personaje de pie junto a la dropzone, como el de Lumio.
+/// Muñeco de la estantería: «portador geométrico».
+///
+/// Cuerpo cápsula con visor de acento, brazos y pies; respira, parpadea
+/// y reacciona al arrastre y a la suelta de un archivo. Decorativo:
+/// `accessibilityHidden` porque el estado ya lo comunica `shelf.lastAction`.
 struct ShelfBuddy: View {
+    var targeted = false
+    var celebrating = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var breathe = false
+    @State private var blink = false
+
     var body: some View {
-        VStack(spacing: 0) {
-            // Cabeza + pelo.
+        VStack(spacing: 2) {
             ZStack {
-                RoundedRectangle(cornerRadius: 6).fill(Color(red: 0.85, green: 0.68, blue: 0.55)).frame(width: 22, height: 22)
-                RoundedRectangle(cornerRadius: 6).fill(Color(red: 0.3, green: 0.2, blue: 0.12)).frame(width: 24, height: 10).offset(y: -7)
-                // Ojos.
-                HStack(spacing: 6) {
-                    Circle().fill(Color.black).frame(width: 2.5, height: 2.5)
-                    Circle().fill(Color.black).frame(width: 2.5, height: 2.5)
-                }
-                .offset(y: 1)
-            }
-            // Cazadora negra + camisa.
-            ZStack {
-                RoundedRectangle(cornerRadius: 5).fill(Color(red: 0.12, green: 0.12, blue: 0.14)).frame(width: 34, height: 40)
-                RoundedRectangle(cornerRadius: 2).fill(Color.white).frame(width: 10, height: 30)
+                Capsule(style: .continuous)
+                    .fill(Theme.surfaceHi)
+                    .frame(width: 26, height: 34)
+                    .overlay(
+                        Capsule(style: .continuous)
+                            .stroke(Theme.hairlineStrong, lineWidth: 1)
+                    )
                 // Brazos.
-                HStack(spacing: 30) {
-                    RoundedRectangle(cornerRadius: 3).fill(Color(red: 0.12, green: 0.12, blue: 0.14)).frame(width: 8, height: 34)
-                    RoundedRectangle(cornerRadius: 3).fill(Color(red: 0.12, green: 0.12, blue: 0.14)).frame(width: 8, height: 34)
+                HStack(spacing: 28) {
+                    Capsule().fill(Theme.surface).frame(width: 4, height: 14)
+                    Capsule().fill(Theme.surface).frame(width: 4, height: 14)
                 }
+                .offset(y: 3)
+                // Visor: el único acento del muñeco.
+                RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                    .fill(Theme.accent)
+                    .frame(width: 14, height: blink ? 1.5 : 6)
+                    .shadow(color: Theme.accent.opacity(celebrating ? 0.8 : 0.45), radius: 3)
+                    .offset(y: -3)
             }
-            // Vaqueros + zapatos.
-            HStack(spacing: 3) {
-                RoundedRectangle(cornerRadius: 3).fill(Color(red: 0.2, green: 0.3, blue: 0.5)).frame(width: 11, height: 34)
-                RoundedRectangle(cornerRadius: 3).fill(Color(red: 0.2, green: 0.3, blue: 0.5)).frame(width: 11, height: 34)
-            }
-            HStack(spacing: 3) {
-                RoundedRectangle(cornerRadius: 2).fill(Color.black).frame(width: 13, height: 6)
-                RoundedRectangle(cornerRadius: 2).fill(Color.black).frame(width: 13, height: 6)
+            .frame(width: 36, height: 34)
+            // Pies.
+            HStack(spacing: 4) {
+                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                    .fill(Theme.ink3).frame(width: 8, height: 3)
+                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                    .fill(Theme.ink3).frame(width: 8, height: 3)
             }
         }
+        .frame(width: 40, height: 44)
+        .offset(y: breathe ? -1 : 1)
+        .rotationEffect(.degrees(targeted ? -6 : 0))
+        .scaleEffect(celebrating ? 1.08 : 1)
+        .animation(reduceMotion ? .easeOut(duration: Theme.durFast)
+                   : .easeInOut(duration: 3.2).repeatForever(autoreverses: true),
+                   value: breathe)
+        .animation(.easeOut(duration: 0.18), value: targeted)
+        .animation(.spring(response: 0.28, dampingFraction: 0.5), value: celebrating)
+        .onAppear {
+            guard !reduceMotion else { return }
+            breathe = true
+        }
+        .task {
+            guard !reduceMotion else { return }
+            // Parpadeo aleatorio cada 4–7 s.
+            while !Task.isCancelled {
+                let secs = UInt64(Double.random(in: 4...7) * 1_000_000_000)
+                try? await Task.sleep(nanoseconds: secs)
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeOut(duration: 0.1)) { blink = true }
+                try? await Task.sleep(nanoseconds: 120_000_000)
+                withAnimation(.easeOut(duration: 0.1)) { blink = false }
+            }
+        }
+        .accessibilityHidden(true)
     }
 }
 
@@ -335,6 +370,8 @@ struct ShelfView: View {
     @State private var isTargeted = false
     /// Búsqueda por nombre o por el texto extraído con OCR.
     @State private var query = ""
+    /// Celebración del muñeco al soltar un archivo.
+    @State private var celebrate = false
 
     /// Filtra por nombre de archivo o por el texto de la captura:
     /// «teorema» encuentra la imagen donde aparece, aunque el nombre
@@ -364,7 +401,14 @@ struct ShelfView: View {
                 .help(tr("shelf.kept"))
             }
             HStack(alignment: .bottom, spacing: 10) {
-                ShelfBuddy()
+                ShelfBuddy(targeted: isTargeted, celebrating: celebrate)
+                    .onChange(of: shelf.items.count) { old, new in
+                        guard new > old else { return }
+                        celebrate = true
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.34) {
+                            celebrate = false
+                        }
+                    }
                 // Dropzone punteada verde, como Lumio.
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {

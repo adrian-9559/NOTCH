@@ -20,10 +20,10 @@ final class SettingsWindowController: NSObject {
             // --settings-tall: ventana alta (una sola captura ve la
             // página entera, sin tener que simular scroll).
             let tall = CommandLine.arguments.contains("--settings-tall")
-            let h: CGFloat = tall ? 1180 : 560
+            let h: CGFloat = tall ? 1180 : 600
             let view = SettingsModalView()
             let w = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 760, height: h),
+                contentRect: NSRect(x: 0, y: 0, width: 820, height: h),
                 styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
                 backing: .buffered,
                 defer: false
@@ -47,7 +47,7 @@ final class SettingsWindowController: NSObject {
                 rootView: view.environment(\.colorScheme, .dark)
             )
             if tall, let s = NSScreen.main {
-                w.setFrameOrigin(NSPoint(x: s.frame.midX - 380, y: s.frame.maxY - h - 4))
+                w.setFrameOrigin(NSPoint(x: s.frame.midX - 410, y: s.frame.maxY - h - 4))
             } else {
                 w.center()
             }
@@ -231,9 +231,9 @@ struct SettingsModalView: View {
             Rectangle().fill(Color.white.opacity(0.08)).frame(width: 1)
             content
         }
-        // La ventana manda: el contenido llena (760 de ancho, 560 de
+        // La ventana manda: el contenido llena (820 de ancho, 600 de
         // alto; con --settings-tall, más alto para capturas).
-        .frame(minWidth: 760, minHeight: 560)
+        .frame(minWidth: 820, minHeight: 560)
         .background(SettingsCardBackground(liquid: settings.liquidGlass))
         .onAppear {
             launchLogin = LaunchAtLogin.isEnabled()
@@ -295,17 +295,18 @@ struct SettingsModalView: View {
             searchField
             if searchResults.isEmpty {
                 Text(tr("set.searchNone"))
-                    .font(.caption2)
-                    .foregroundStyle(Color.white.opacity(0.55))
+                    .font(.system(size: 10))
+                    .foregroundStyle(Theme.ink3)
                     .frame(maxWidth: .infinity, alignment: .center)
                     .padding(.vertical, 10)
             } else {
                 ScrollView(.vertical, showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 0) {
                         if search.isEmpty {
-                            // Navegación agrupada (con cabeceras).
-                            ForEach(NavGroup.allCases, id: \.self) { g in
-                                groupHeader(g)
+                            // Navegación agrupada con índice numerado:
+                            // cada grupo es un módulo del «rack».
+                            ForEach(Array(NavGroup.allCases.enumerated()), id: \.offset) { i, g in
+                                groupHeader(g, index: i + 1)
                                 ForEach(g.pages.filter { searchResults.contains($0) }) { p in
                                     navRow(p)
                                 }
@@ -315,7 +316,7 @@ struct SettingsModalView: View {
                             ForEach(searchResults) { p in navRow(p) }
                         }
                     }
-                    .padding(.bottom, 10)
+                    .padding(.bottom, Theme.space.m)
                 }
                 // La lista ocupa el hueco que hay; el pie queda
                 // siempre abajo (si no, crecía con el contenido).
@@ -324,45 +325,41 @@ struct SettingsModalView: View {
             Spacer(minLength: 0)
             statusFooter
         }
-        .frame(width: 212)
-        .background(Color.white.opacity(0.028))
+        .frame(width: 236)
+        .background(Theme.surface)
     }
 
     // MARK: - Piezas del sidebar
 
     private var brand: some View {
         HStack(spacing: 10) {
+            // Bloque de acento plano: sin degradado ni sombra.
             ZStack {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(
-                        LinearGradient(colors: [settings.accent, settings.accent.opacity(0.65)],
-                                       startPoint: .top, endPoint: .bottom)
-                    )
-                    .frame(width: 32, height: 32)
-                    .shadow(color: settings.accent.opacity(0.45), radius: 9, y: 3)
+                RoundedRectangle(cornerRadius: Theme.radiusControl, style: .continuous)
+                    .fill(Theme.accent)
+                    .frame(width: 30, height: 30)
                 Image(systemName: "gearshape.fill")
-                    .font(.system(size: 15))
-                    .foregroundStyle(.white)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(Theme.base)
             }
-            VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 1) {
                 Text("NOTCH")
-                    .font(.notchMono(13))
-                    .foregroundStyle(.white)
+                    .font(Theme.label(12))
+                    .foregroundStyle(Theme.ink)
                     .kerning(1.5)
                 Text(tr("set.subtitle"))
-                    .font(.notchMono(8))
-                    .foregroundStyle(Color.white.opacity(0.55))
+                    .font(Theme.label(8))
+                    .foregroundStyle(Theme.ink3)
             }
             Spacer(minLength: 0)
             Text(NotchNews.version)
-                .font(.notchMono(8))
-                .foregroundStyle(settings.accent)
-                .padding(.horizontal, 6).padding(.vertical, 2)
-                .background(Capsule().fill(settings.accent.opacity(0.15)))
+                .font(Theme.label(9))
+                .foregroundStyle(Theme.ink3)
+                .monospacedDigit()
         }
-        .padding(.horizontal, 14)
-        .padding(.top, 12)
-        .padding(.bottom, 10)
+        .padding(.horizontal, 16)
+        .padding(.top, 16)
+        .padding(.bottom, 12)
         .accessibilityElement(children: .combine)
     }
 
@@ -372,14 +369,14 @@ struct SettingsModalView: View {
     private var searchField: some View {
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass")
-                .font(.system(size: 10))
-                .foregroundStyle(Color.white.opacity(0.55))
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(Theme.ink3)
             TextField("", text: $search,
                       prompt: Text(tr("set.search"))
-                        .foregroundStyle(Color.white.opacity(0.45)))
+                        .foregroundStyle(Theme.ink3))
                 .textFieldStyle(.plain)
                 .font(.system(size: 11))
-                .foregroundStyle(.white)
+                .foregroundStyle(Theme.ink)
                 .onSubmit {
                     if let first = searchResults.first { page = first }
                 }
@@ -392,7 +389,7 @@ struct SettingsModalView: View {
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 10))
-                        .foregroundStyle(Color.white.opacity(0.55))
+                        .foregroundStyle(Theme.ink3)
                         .frame(width: 16, height: 16)
                         .contentShape(Rectangle())
                 }
@@ -400,75 +397,76 @@ struct SettingsModalView: View {
                 .accessibilityLabel(tr("set.searchClear"))
             }
         }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 7)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
         .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(Color.white.opacity(search.isEmpty ? 0.05 : 0.09))
+            RoundedRectangle(cornerRadius: Theme.radiusControl, style: .continuous)
+                .fill(search.isEmpty ? Theme.surfaceHi.opacity(0.6) : Theme.surfaceHi)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(Color.white.opacity(0.12), lineWidth: 1)
+            RoundedRectangle(cornerRadius: Theme.radiusControl, style: .continuous)
+                .stroke(Theme.hairlineStrong, lineWidth: 1)
         )
-        .padding(.horizontal, 14)
-        .padding(.bottom, 8)
+        .padding(.horizontal, 16)
+        .padding(.bottom, 12)
         .onChange(of: search) { _, _ in
             let r = searchResults
             if !r.isEmpty && !r.contains(page) { page = r[0] }
         }
     }
 
-    /// Cabecera de grupo («GENERAL», «AVISOS…») con el acento.
-    private func groupHeader(_ g: NavGroup) -> some View {
-        Text(tr(g.titleKey).uppercased())
-            .font(.notchMono(8))
-            .foregroundStyle(settings.accent.opacity(0.85))
-            .kerning(1.2)
-            .padding(.horizontal, 14)
-            .padding(.top, 10)
-            .padding(.bottom, 4)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityAddTraits(.isHeader)
+    /// Cabecera de grupo: número de módulo del «rack» + etiqueta y
+    /// filete. En gris: el acento se reserva a la fila activa.
+    private func groupHeader(_ g: NavGroup, index: Int) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 7) {
+                Text(String(format: "%02d", index))
+                    .font(Theme.label(9))
+                    .foregroundStyle(Theme.ink3)
+                    .monospacedDigit()
+                Text(tr(g.titleKey).uppercased())
+                    .font(Theme.label(9))
+                    .foregroundStyle(Theme.ink2)
+                    .kerning(1.4)
+                Spacer(minLength: 0)
+            }
+            Rectangle().fill(Theme.hairline).frame(height: 1)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 14)
+        .padding(.bottom, 4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityAddTraits(.isHeader)
     }
 
-    /// Fila de una página: icono, título y selección; con foco de
-    /// teclado visible (sin esto, Tab no se veía por dónde ibas).
+    /// Fila de una página: barra de acento a la izquierda cuando está
+    /// activa, icono y título; con foco de teclado visible.
     private func navRow(_ p: SettingsPage) -> some View {
         let sel = page == p
+        let hot = hoveredPage == p
         return Button {
             page = p
         } label: {
             HStack(spacing: 9) {
+                // Barra de acento: 3×18, el único indicador de selección.
+                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                    .fill(sel ? Theme.accent : Color.clear)
+                    .frame(width: 3, height: 18)
                 Image(systemName: p.icon)
-                    .font(.system(size: 12))
-                    .frame(width: 24, height: 24)
-                    .background(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(sel ? settings.accent.opacity(0.28)
-                                   : (hoveredPage == p ? Color.white.opacity(0.10) : Color.white.opacity(0.06)))
-                    )
-                    .foregroundStyle(sel ? .white : Color.white.opacity(0.7))
+                    .font(.system(size: 11, weight: .medium))
+                    .frame(width: 18)
+                    .foregroundStyle(sel ? Theme.accent : Theme.ink3)
                 Text(tr(p.titleKey))
                     .font(.system(size: 12, weight: sel ? .semibold : .regular))
-                    .foregroundStyle(sel ? .white : Color.white.opacity(0.8))
+                    .foregroundStyle(sel ? Theme.ink : Theme.ink2)
                     .lineLimit(1).minimumScaleFactor(0.85)
-                Spacer()
-                if sel {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(settings.accent)
-                }
+                Spacer(minLength: 0)
             }
-            .padding(.horizontal, 10).padding(.vertical, 6)
+            .padding(.horizontal, 8).padding(.vertical, 5)
             .frame(minHeight: 30)
             .background(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(sel ? Color.white.opacity(0.10)
-                           : (hoveredPage == p ? Color.white.opacity(0.05) : Color.clear))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .stroke(sel ? settings.accent.opacity(0.40) : Color.clear, lineWidth: 1)
+                RoundedRectangle(cornerRadius: Theme.radiusControl, style: .continuous)
+                    .fill(hot && !sel ? Theme.surfaceHi : Color.clear)
             )
             .contentShape(Rectangle())
         }
@@ -478,30 +476,28 @@ struct SettingsModalView: View {
         // estás (sin esto la navegación por teclado era invisible).
         .overlay {
             if focusedNav == p {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .stroke(Color.white.opacity(0.9), lineWidth: 2)
+                RoundedRectangle(cornerRadius: Theme.radiusControl, style: .continuous)
+                    .stroke(Theme.accent, lineWidth: 2)
                     .padding(-2)
                     .allowsHitTesting(false)
             }
         }
         .onHover { h in if h { hoveredPage = p } else if hoveredPage == p { hoveredPage = nil } }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 8)
         .padding(.vertical, 1)
         .accessibilityLabel(tr(p.titleKey))
         .accessibilityAddTraits(sel ? [.isSelected] : [])
     }
 
     /// Pie: permisos a la vista (clic = ir a su apartado), salida y
-    /// garantía local. Todo lo que antes estaba escondido en una
-    /// página, ahora a un clic de cualquier sitio.
+    /// garantía local. Filas planas separadas por filetes.
     private var statusFooter: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 0) {
             statusRow(ok: axTrusted, label: tr("set.stAx"), target: .alerts)
             statusRow(ok: calService.auth == .granted, label: tr("set.stCal"),
                       target: .connections)
             // Actualizar SIEMPRE a la vista: comprueba GitHub y, si
-            // hay un zip más nuevo, lo instala (mismo camino que la
-            // tarjeta de Datos, pero sin tener que buscarla).
+            // hay un zip más nuevo, lo instala.
             Button {
                 checkForUpdate(autoInstall: true)
             } label: {
@@ -509,14 +505,10 @@ struct SettingsModalView: View {
                     Image(systemName: updateIcon)
                         .font(.system(size: 9, weight: .bold))
                         .foregroundStyle(updateTint)
-                        .frame(width: 18, height: 18)
-                        .background(
-                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .fill(updateTint.opacity(0.16))
-                        )
+                        .frame(width: 14)
                     Text(quickLabel)
-                        .font(.notchMono(9))
-                        .foregroundStyle(Color.white.opacity(0.78))
+                        .font(Theme.label(9))
+                        .foregroundStyle(Theme.ink2)
                         .lineLimit(1)
                         .minimumScaleFactor(0.75)
                     Spacer(minLength: 4)
@@ -529,16 +521,7 @@ struct SettingsModalView: View {
                     }
                     .frame(width: 14, height: 14)
                 }
-                .padding(.horizontal, 10).padding(.vertical, 4)
-                .frame(minHeight: 26)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(Color.white.opacity(0.05))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .stroke(updateTint.opacity(0.3), lineWidth: 1)
-                )
+                .padding(.vertical, 5)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -546,80 +529,56 @@ struct SettingsModalView: View {
             .accessibilityLabel(tr("set.updateCheck"))
             .accessibilityHint(updateStatusText)
             Button { confirmQuit() } label: {
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     Image(systemName: "power")
                         .font(.system(size: 9, weight: .bold))
                         .foregroundStyle(Color(hex: "E0574B"))
-                        .frame(width: 18)
+                        .frame(width: 14)
                     Text(tr("set.quit"))
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(Color.white.opacity(0.85))
+                        .foregroundStyle(Theme.ink)
                         .lineLimit(1).minimumScaleFactor(0.85)
                     Spacer()
                     // El punto verde de «100% local» comparte la fila
-                    // de Terminar (con su ayuda al pasar el ratón):
-                    // antes era una fila entera más y el pie se comía
-                    // la navegación. Solo el punto: el texto entero
-                    // (8 pt) partía «Terminar NOTCH» en dos líneas.
+                    // de Terminar (con su ayuda al pasar el ratón).
                     Circle().fill(Color.green).frame(width: 6, height: 6)
                         .help(tr("set.local"))
                 }
-                .padding(.horizontal, 10).padding(.vertical, 4)
-                .frame(minHeight: 26)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(Color.white.opacity(0.06))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .stroke(Color.white.opacity(0.12), lineWidth: 1)
-                )
+                .padding(.vertical, 5)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(tr("set.quit"))
             .accessibilityHint(tr("set.quitSub"))
         }
-        .padding(.horizontal, 14)
-        .padding(.top, 6)
-        .padding(.bottom, 8)
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 10)
         .overlay(alignment: .top) {
-            Rectangle().fill(Color.white.opacity(0.08)).frame(height: 1)
+            Rectangle().fill(Theme.hairline).frame(height: 1)
         }
     }
 
-    /// Fila de estado a ancho completo: etiqueta a la izquierda y
-    /// estado a la derecha. Las cápsulas compactas se partían en dos
-    /// líneas («Accesibilid / ad») y el objetivo de clic era pequeño.
+    /// Fila de estado plana: punto, etiqueta y estado a la derecha.
     private func statusRow(ok: Bool, label: String, target: SettingsPage) -> some View {
         let tint = ok ? Color.green : Color(hex: "F2B33D")
         return Button { page = target } label: {
             HStack(spacing: 8) {
-                Circle().fill(tint).frame(width: 7, height: 7)
-                    .shadow(color: tint.opacity(0.55), radius: 3)
-                    .frame(width: 18)
+                Circle().fill(tint).frame(width: 6, height: 6)
+                    .frame(width: 14)
                 Text(label)
-                    .font(.notchMono(9))
-                    .foregroundStyle(Color.white.opacity(0.8))
+                    .font(Theme.label(9))
+                    .foregroundStyle(Theme.ink2)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
                 Spacer(minLength: 4)
                 Text(ok ? tr("set.stOk") : tr("set.stNeed"))
-                    .font(.notchMono(9))
+                    .font(Theme.label(9))
                     .foregroundStyle(tint)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
             }
-            .padding(.horizontal, 10).padding(.vertical, 4)
-            .frame(minHeight: 26)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(Color.white.opacity(0.05))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .stroke(tint.opacity(0.28), lineWidth: 1)
-            )
+            .padding(.vertical, 4)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -631,49 +590,15 @@ struct SettingsModalView: View {
 
     private var content: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 11) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(settings.accent.opacity(0.18))
-                        .frame(width: 30, height: 30)
-                    Image(systemName: page.icon)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(settings.accent)
-                }
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 7) {
-                        Text(tr(page.titleKey))
-                            .font(.system(size: 17, weight: .bold))
-                            .foregroundStyle(.white)
-                        RoundedRectangle(cornerRadius: 1.5)
-                            .fill(settings.accent)
-                            .frame(width: 18, height: 3)
-                    }
-                    Text(pageSubtitle)
-                        .font(.system(size: 11))
-                        .foregroundStyle(Color.white.opacity(0.6))
-                }
-                Spacer()
-                Button {
-                    SettingsWindowController.shared.hide()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(Color.white.opacity(hoverClose ? 0.9 : 0.65))
-                        .frame(width: 30, height: 30)
-                        .background(
-                            Circle().fill(hoverClose ? Color.white.opacity(0.10) : Color.white.opacity(0.05))
-                        )
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .onHover { hoverClose = $0 }
-                .accessibilityLabel(tr("set.close"))
-                .help(tr("set.close"))
-            }
-            .padding(.horizontal, 20)
-            .padding(.top, 18)
-            .padding(.bottom, 12)
+            ThemeModuleHeader(
+                index: pageIndex,
+                title: tr(page.titleKey),
+                subtitle: pageSubtitle,
+                trailing: AnyView(closeButton)
+            )
+            .padding(.horizontal, 28)
+            .padding(.top, 24)
+            .padding(.bottom, 14)
             ScrollViewReader { sv in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
@@ -689,8 +614,11 @@ struct SettingsModalView: View {
                         case .news: newsPage
                         }
                     }
-                    .padding(.horizontal, 20)
-                    .padding(.top, 2)
+                    // Ancho de lectura: nunca una línea de 800 pt.
+                    .frame(maxWidth: 640, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.horizontal, 28)
+                    .padding(.top, 4)
                     .padding(.bottom, 28)
                     .id(page)
                 }
@@ -701,6 +629,36 @@ struct SettingsModalView: View {
                 }
             }
         }
+    }
+
+    /// Número de módulo (01–09) para el encabezado de la página.
+    private var pageIndex: String {
+        let i = (SettingsPage.allCases.firstIndex(of: page) ?? 0) + 1
+        return String(format: "%02d", i)
+    }
+
+    private var closeButton: some View {
+        Button {
+            SettingsWindowController.shared.hide()
+        } label: {
+            Image(systemName: "xmark")
+                .font(.system(size: 10, weight: .bold))
+                .foregroundStyle(hoverClose ? Theme.ink : Theme.ink2)
+                .frame(width: 28, height: 28)
+                .background(
+                    RoundedRectangle(cornerRadius: Theme.radiusControl, style: .continuous)
+                        .fill(Theme.surfaceHi)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: Theme.radiusControl, style: .continuous)
+                        .stroke(Theme.hairlineStrong, lineWidth: 1)
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hoverClose = $0 }
+        .accessibilityLabel(tr("set.close"))
+        .help(tr("set.close"))
     }
 
     private var pageSubtitle: String {
@@ -2150,8 +2108,8 @@ private struct NavRowStyle: ButtonStyle {
     }
 }
 
-/// Tarjeta de sección con rótulo mono y borde sutil (mismo material
-/// que las tarjetas del panel: degradado, filo en degradado, sombra).
+/// Tarjeta de sección plana: rótulo mono, filete y superficie única
+/// (sin degradados, sin sombras, sin cajas dentro de cajas).
 private struct SettingsCard<Content: View>: View {
     var label: String
     var icon: String
@@ -2159,49 +2117,35 @@ private struct SettingsCard<Content: View>: View {
     @ViewBuilder var content: Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 7) {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
                 Image(systemName: icon)
                     .font(.system(size: 9, weight: .bold))
-                    // Cabecera en gris neutro (igual que NotchTag):
-                    // el acento queda para el contenido y el estado.
-                    .foregroundStyle(Color.white.opacity(0.62))
-                    .frame(width: 18, height: 18)
-                    .background(
-                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .fill(Color.white.opacity(0.08))
-                    )
+                    // Cabecera en gris: el acento queda para el estado.
+                    .foregroundStyle(Theme.ink3)
                 Text(label.uppercased())
-                    .font(.notchMono(10))
-                    .foregroundStyle(Color.white.opacity(0.6))
+                    .font(Theme.label(10))
+                    .foregroundStyle(Theme.ink3)
                     .kerning(1.2)
                 Spacer()
+            }
+            .padding(.bottom, 6)
+            .overlay(alignment: .bottom) {
+                Rectangle().fill(Theme.hairline).frame(height: 1)
             }
             content
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
         .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(
-                    LinearGradient(
-                        colors: [Color.white.opacity(0.058), Color.white.opacity(0.028)],
-                        startPoint: .top, endPoint: .bottom
-                    )
-                )
+            RoundedRectangle(cornerRadius: Theme.radius, style: .continuous)
+                .fill(Theme.surface)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(
-                    LinearGradient(
-                        colors: [Color.white.opacity(0.13), Color.white.opacity(0.055)],
-                        startPoint: .top, endPoint: .bottom
-                    ),
-                    lineWidth: 1
-                )
+            RoundedRectangle(cornerRadius: Theme.radius, style: .continuous)
+                .strokeBorder(Theme.hairline, lineWidth: 1)
         )
-        .liquidGlass(NotchSettings.shared.liquidGlass, radius: 14)
-        .shadow(color: .black.opacity(0.20), radius: 10, y: 5)
     }
 }
 
@@ -2422,32 +2366,19 @@ private struct SettingsCardBackground: View {
 
     var body: some View {
         ZStack {
-            // Modo Liquid Glass: vidrio REAL de Apple (macOS26+).
+            // Modo Liquid Glass: vidrio real de Apple (macOS 26+).
             if liquid {
-                AppleGlassBase(radii: (12, 18, 18, 12))
-            } else {
-                UnevenRoundedRectangle(
-                    cornerRadii: .init(topLeading: 12, bottomLeading: 18,
-                                       bottomTrailing: 18, topTrailing: 12),
-                    style: .continuous
-                ).fill(.ultraThinMaterial)
+                AppleGlassBase(radii: (Theme.radius, Theme.radius,
+                                       Theme.radius, Theme.radius))
             }
-            UnevenRoundedRectangle(
-                cornerRadii: .init(topLeading: 12, bottomLeading: 18, bottomTrailing: 18, topTrailing: 12),
-                style: .continuous
-            )
-            // Modo Liquid Glass: fondo translúcido (se ve el blur
-            // del escritorio a través del vidrio).
-            .fill(Color.black.opacity(liquid ? 0.5 : 0.84))
+            Rectangle()
+                .fill(liquid ? Color.black.opacity(0.5) : Theme.base)
         }
         .overlay(
-            UnevenRoundedRectangle(
-                cornerRadii: .init(topLeading: 12, bottomLeading: 18, bottomTrailing: 18, topTrailing: 12),
-                style: .continuous
-            )
-            .stroke(Color.white.opacity(0.1), lineWidth: 1)
+            Rectangle().stroke(Theme.hairline, lineWidth: 1)
         )
-        .liquidGlass(liquid, radii: (12, 18, 18, 12))
+        .liquidGlass(liquid, radii: (Theme.radius, Theme.radius,
+                                     Theme.radius, Theme.radius))
         .ignoresSafeArea()
     }
 }
@@ -2465,6 +2396,8 @@ private enum NotchNews {
     }
 
     static let releases: [Release] = [
+        Release(version: "v1.8.0", date: "13 dic 2026", bullets: [
+            "news.v180a", "news.v180b"]),
         Release(version: "v1.7.5", date: "13 dic 2026", bullets: [
             "news.v175a"]),
         Release(version: "v1.7.4", date: "13 dic 2026", bullets: [
