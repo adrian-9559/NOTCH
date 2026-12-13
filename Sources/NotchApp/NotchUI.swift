@@ -222,11 +222,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             guard let path = note.userInfo?["path"] as? String else { return }
             ScreenGrab.capture(to: path)
         }
+        // Depuración/visual: `notch.clipboard` alterna el popup del
+        // portapapeles sin depender del atajo global (útil cuando el
+        // monitor no recibe eventos: falta de foco, TCC, teclas
+        // sintéticas de herramientas como cliclick, etc).
+        DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name("notch.clipboard"), object: nil, queue: .main
+        ) { [weak self] _ in self?.toggleClipboard() }
 
         // --open abre el panel del notch al arrancar.
         // --tab <id> además selecciona esa pestaña (capturas/pruebas).
-        if CommandLine.arguments.contains("--open") {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+        if CommandLine.arguments.contains("--open") {            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
                 self?.hover.disarm()
                 self?.showPanel()
                 if let i = CommandLine.arguments.firstIndex(of: "--tab"),
@@ -234,6 +240,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                     let id = CommandLine.arguments[i + 1]
                     NotificationCenter.default.post(name: .notchShowTab, object: id)
                 }
+            }
+        }
+        // --clipboard abre el popup del portapapeles al arrancar
+        // (capturas/pruebas sin depender del atajo global).
+        if CommandLine.arguments.contains("--clipboard") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                self?.toggleClipboard()
             }
         }
     }
