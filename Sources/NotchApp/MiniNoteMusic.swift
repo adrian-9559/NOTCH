@@ -248,6 +248,13 @@ final class MusicStore: ObservableObject {
     @Published var tint: Color?
     /// Segundo color de la carátula: degradado del ecualizador.
     @Published var tint2: Color?
+    /// ¿El tema actual está marcado como favorito? (solo Música;
+    /// Spotify no expone guardado por AppleScript).
+    @Published var favorited = false
+    /// Listas del usuario (caché corta): destino de «añadir».
+    @Published var playlists: [String] = []
+    /// Confirmación/error transitorio de la última acción.
+    @Published var actionMsg = ""
 
     private var busy = false
     private var artworkToken = 0
@@ -318,6 +325,143 @@ final class MusicStore: ObservableObject {
         }
     }
 
+    // MARK: - Acciones sobre la canción (Música; Spotify no las expone)
+
+    /// ¿Es Música la fuente actual? Solo ella permite guardar,
+    /// favoritos y listas por AppleScript.
+    var isMusic: Bool { source == "Music" && !title.isEmpty }
+
+    /// Lee el estado de favorito al cambiar de tema (fondo).
+    func refreshFavorited() {
+        guard source == "Music", !title.isEmpty else {
+            DispatchQueue.main.async { [weak self] in self?.favorited = false }
+            return
+        }
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let out = self?.runOut("tell application \"Music\" to get favorited of current track")
+            let fav = (out?.lowercased() == "true")
+            DispatchQueue.main.async { [weak self] in self?.favorited = fav }
+        }
+    }
+
+    /// Alterna el favorito del tema actual.
+    func toggleFavorite() {
+        guard isMusic else { return }
+        let want = !favorited
+        DispatchQueue.main.async { [weak self] in self?.favorited = want }
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let ok = self?.runOut(
+                "tell application \"Music\" to set favorited of current track to \(want)"
+            ) != nil
+            DispatchQueue.main.async { [weak self] in
+                if ok {
+                    self?.flash(tr("mus.faved"))
+                } else {
+                    // Si falló (p. ej. radio/emisora), se revierte.
+                    self?.favorited = !want
+                    self?.flash(tr("mus.favFailed"))
+                }
+            }
+        }
+    }
+
+    /// Nombres de las listas del usuario (caché de 60 s). Las
+    /// inteligentes se excluyen cuando la app las marca (`smart`);
+    /// si el filtro falla, se listan todas y el añadido avisará.
+    func fetchPlaylists(force: Bool = false) {
+        guard source == "Music" else { return }
+        if !force, Date().timeIntervalSince(lastListsAt) < 60 { return }
+        lastListsAt = Date()
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            var out = self?.runOut(
+                "tell application \"Music\" to get name of every user playlist whose smart is false"
+            )
+            if out == nil {
+                out = self?.runOut("tell application \"Music\" to get name of every user playlist")
+            }
+            let names = (out ?? "").split(separator: ",").map {
+                $0.trimmingCharacters(in: .whitespacesAndNewlines)
+            }.filter { !$0.isEmpty }
+            DispatchQueue.main.async { [weak self] in self?.playlists = names }
+        }
+    }
+
+    private var lastListsAt = Date.distantPast
+
+    /// Duplica el tema actual en la lista indicada.
+    func addToPlaylist(_ name: String) {
+        guard isMusic, !name.isEmpty else { return }
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let ok = self?.runOut(
+                "tell application \"Music\" to duplicate current track to playlist \(Self.q(name))"
+            ) != nil
+            DispatchQueue.main.async { [weak self] in
+                self?.flash(ok ? String(format: tr("mus.added"), name) : tr("mus.addFailed"))
+            }
+        }
+    }
+
+    /// Crea la lista y mete el tema actual en ella.
+    func createPlaylist(name: String) {
+        let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isMusic, !n.isEmpty else { return }
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let ok = self?.runOut(
+                "tell application \"Music\" to make new user playlist with properties {name:\(Self.q(n))}"
+            ) != nil && self?.runOut(
+                "tell application \"Music\" to duplicate current track to playlist \(Self.q(n))"
+            ) != nil
+            DispatchQueue.main.async { [weak self] in
+                if ok { self?.playlists.append(n) }
+                self?.flash(ok ? String(format: tr("mus.created"), n) : tr("mus.addFailed"))
+            }
+        }
+    }
+
+    /// Enlace para abrir/guardar el tema en Spotify (la API de
+    /// AppleScript de Spotify no permite guardar ni listar).
+    func openInSpotify() {
+        guard source == "Spotify", !title.isEmpty else { return }
+        DispatchQueue.global(qos: .utility).async {
+            guard let uri = Self.runOutStatic(
+                "tell application \"Spotify\" to spotify url of current track"
+            ), uri.hasPrefix("spotify:track:") else { return }
+            let id = uri.dropFirst("spotify:track:".count)
+            if let url = URL(string: "https://open.spotify.com/track/\(id)") {
+                NSWorkspace.shared.open(url)
+            }
+        }
+    }
+
+    /// Mensaje transitorio bajo los botones (se borra solo).
+    private func flash(_ msg: String) {
+        actionMsg = msg
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            if self?.actionMsg == msg { self?.actionMsg = "" }
+        }
+    }
+
+    /// Comilla para AppleScript ("…" → "…").
+    static func q(_ s: String) -> String {
+        "\"" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
+    }
+
+    /// runOut sin instancia (para openInSpotify desde fondo).
+    private static func runOutStatic(_ source: String) -> String? {
+        if ProcessInfo.processInfo.environment["NOTCH_OSASCRIPT"] != nil {
+            return runCapture("/usr/bin/osascript", ["-e", source], trim: true)
+        }
+        scriptLock.lock()
+        defer { scriptLock.unlock() }
+        guard let script = NSAppleScript(source: source) else {
+            return runCapture("/usr/bin/osascript", ["-e", source], trim: true)
+        }
+        var err: NSDictionary?
+        let result = script.executeAndReturnError(&err)
+        guard err == nil else { return nil }
+        return (result.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     // MARK: - estado
 
     private func apply(_ r: (t: String, a: String, p: Double, d: Double, playing: Bool, app: String)) {
@@ -330,6 +474,13 @@ final class MusicStore: ObservableObject {
         duration = r.d
         if changed {
             fetchArtwork(app: r.app)
+            // El estado de favorito y las listas solo existen en Música.
+            if r.app == "Music" {
+                refreshFavorited()
+                fetchPlaylists()
+            } else {
+                favorited = false
+            }
             // Aviso estilo Lumio: sale del notch la canción nueva.
             // El PRIMER estado no es un cambio: si la app arranca con
             // un tema ya cargado, el aviso sale sin motivo y esconde
@@ -552,6 +703,8 @@ final class MusicStore: ObservableObject {
 struct MusicView: View {
     @ObservedObject var store: MusicStore
     @ObservedObject private var settings = NotchSettings.shared
+    @State private var showNewList = false
+    @State private var newListName = ""
 
     private var fraction: Double {
         store.duration > 0 ? min(1, max(0, store.position / store.duration)) : 0
@@ -578,10 +731,14 @@ struct MusicView: View {
                 Spacer(minLength: 6)
                 controls
             }
+            if !store.title.isEmpty {
+                actionRow
+                    .padding(.top, 10)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .overlay(alignment: .topTrailing) { sourceLabel }
-        .onAppear { store.poll() }
+        .onAppear { store.poll(); store.fetchPlaylists() }
     }
 
     // MARK: - piezas
@@ -674,8 +831,91 @@ struct MusicView: View {
         .padding(.trailing, 4)
     }
 
-    private var sourceLabel: some View {
-        HStack(spacing: 4) {
+    // MARK: - acciones sobre la canción
+
+    /// Favorito, listas y (en Spotify) abrir el tema: solo Música
+    /// permite guardar por AppleScript; en Spotify se abre el enlace
+    /// para guardarla a un clic.
+    private var actionRow: some View {
+        HStack(spacing: 8) {
+            Button { store.toggleFavorite() } label: {
+                Image(systemName: store.favorited ? "heart.fill" : "heart")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(store.favorited ? Color(hex: "FF5A6E") : Color.white.opacity(0.75))
+                    .frame(width: 28, height: 28)
+                    .background(Circle().fill(Color.white.opacity(store.favorited ? 0.12 : 0.06)))
+            }
+            .buttonStyle(.plain)
+            .disabled(!store.isMusic)
+            .help(store.favorited ? tr("mus.unfav") : tr("mus.fav"))
+            Menu {
+                if store.playlists.isEmpty {
+                    Text(tr("mus.noLists"))
+                } else {
+                    ForEach(store.playlists, id: \.self) { name in
+                        Button(name) { store.addToPlaylist(name) }
+                    }
+                }
+                Divider()
+                Button(tr("mus.newPlaylist")) { newListName = ""; showNewList = true }
+            } label: {
+                Image(systemName: "music.note.list")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color.white.opacity(store.isMusic ? 0.75 : 0.35))
+                    .frame(width: 28, height: 28)
+                    .background(Circle().fill(Color.white.opacity(0.06)))
+            }
+            .menuStyle(.borderlessButton)
+            .disabled(!store.isMusic)
+            .help(tr("mus.addPlaylist"))
+            .popover(isPresented: $showNewList) {
+                HStack(spacing: 8) {
+                    TextField(tr("mus.newPlaylistPh"), text: $newListName)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 13))
+                        .foregroundStyle(.white)
+                        .onSubmit { createList() }
+                    Button(tr("mus.create")) { createList() }
+                        .buttonStyle(NotchPrimaryButton(size: .mini, color: settings.accent))
+                        .disabled(newListName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                .padding(10)
+                .frame(width: 250)
+            }
+            if store.source == "Spotify" {
+                Button { store.openInSpotify() } label: {
+                    Image(systemName: "arrow.up.forward.app")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Color.white.opacity(0.75))
+                        .frame(width: 28, height: 28)
+                        .background(Circle().fill(Color.white.opacity(0.06)))
+                }
+                .buttonStyle(.plain)
+                .help(tr("mus.openSpotify"))
+                Text(tr("mus.onlyMusic"))
+                    .font(.caption2)
+                    .foregroundStyle(Color.white.opacity(0.4))
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 4)
+            if !store.actionMsg.isEmpty {
+                Text(store.actionMsg)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .transition(.opacity)
+            }
+        }
+    }
+
+    private func createList() {
+        let n = newListName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !n.isEmpty else { return }
+        showNewList = false
+        store.createPlaylist(name: n)
+    }
+
+    private var sourceLabel: some View {        HStack(spacing: 4) {
             Circle()
                 .fill(store.title.isEmpty ? Color.white.opacity(0.3) : wash.opacity(store.playing ? 1 : 0.45))
                 .frame(width: 5, height: 5)
