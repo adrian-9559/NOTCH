@@ -726,12 +726,8 @@ private struct NavButton: View {
                 .frame(width: 26, height: 20)
                 .background(pillBg)
                 .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    RoundedRectangle(cornerRadius: Theme.radiusControl, style: .continuous)
                         .stroke(Color.white.opacity(selected ? 0.25 : 0.08), lineWidth: 1)
-                )
-                .shadow(
-                    color: selected ? settings.accent.opacity(0.5) : .clear,
-                    radius: 6, y: 2
                 )
                 .scaleEffect(selected ? 1.0 : 0.96)
                 // Área de clic mayor que la píldora visual.
@@ -747,17 +743,12 @@ private struct NavButton: View {
     @ViewBuilder
     private var pillBg: some View {
         if selected {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(
-                    LinearGradient(
-                        colors: [settings.accent, settings.accent.opacity(0.75)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
+            // Acento plano: sin degradado ni brillo.
+            RoundedRectangle(cornerRadius: Theme.radiusControl, style: .continuous)
+                .fill(settings.accent)
         } else {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(Color.white.opacity(0.09))
+            RoundedRectangle(cornerRadius: Theme.radiusControl, style: .continuous)
+                .fill(Theme.surfaceHi)
         }
     }
 }
