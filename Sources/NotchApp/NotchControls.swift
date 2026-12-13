@@ -559,29 +559,29 @@ struct NotchTag: View {
     var trailing: String? = nil
 
     /// Gris de las cabeceras: visible sobre vidrio sin gritar.
-    static let headerGray = Color.white.opacity(0.62)
+    static let headerGray = Theme.ink3
 
     var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: icon)
-                .font(.system(size: 9, weight: .bold))
-                .foregroundStyle(Self.headerGray)
-                .frame(width: 18, height: 18)
-                .background(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(Color.white.opacity(0.08))
-                )
-            Text(text.uppercased())
-                .font(.notchMono(10))
-                .foregroundStyle(Color.white.opacity(0.6))
-                .kerning(1.2)
-            Spacer(minLength: 4)
-            if let trailing {
-                Text(trailing)
-                    .font(.notchMono(10))
-                    .foregroundStyle(Color.white.opacity(0.38))
-                    .monospacedDigit()
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(Self.headerGray)
+                    .frame(width: 16)
+                Text(text.uppercased())
+                    .font(Theme.label(10))
+                    .foregroundStyle(Theme.ink2)
+                    .kerning(1.2)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                if let trailing {
+                    Text(trailing)
+                        .font(Theme.label(10))
+                        .foregroundStyle(Theme.ink3)
+                        .monospacedDigit()
+                }
             }
+            Rectangle().fill(Theme.hairline).frame(height: 1)
         }
     }
 }
