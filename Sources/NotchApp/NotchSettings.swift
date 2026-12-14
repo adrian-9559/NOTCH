@@ -73,6 +73,10 @@ final class NotchSettings: ObservableObject {
     @Published var clipHotkeyKey: String {
         didSet { save() }
     }
+    /// Nota rápida con ⌥ derecho (abre la pestaña Notas).
+    @Published var quickNoteHotkeyEnabled: Bool {
+        didSet { save() }
+    }
     /// Pegar directo al elegir clip (requiere Accesibilidad).
     @Published var clipAutoPaste: Bool {
         didSet { save() }
@@ -167,6 +171,7 @@ final class NotchSettings: ObservableObject {
         let clipKey = d.string(forKey: "notchClipHotkeyKey") ?? ""
         clipHotkeyEnabled = clipOn
         clipHotkeyKey = clipKey
+        quickNoteHotkeyEnabled = d.object(forKey: "notchQuickNoteHotkey") as? Bool ?? true
         clipAutoPaste = d.object(forKey: "notchClipAutoPaste") as? Bool ?? false
         let hkData = d.data(forKey: "notchGlobalHotkeys")
         var hk = (hkData.flatMap { try? JSONDecoder().decode([String: String].self, from: $0) }) ?? [:]
@@ -237,6 +242,7 @@ final class NotchSettings: ObservableObject {
         d.set(musicSource, forKey: "notchMusicSource")
         d.set(clipHotkeyEnabled, forKey: "notchClipHotkey")
         d.set(clipHotkeyKey, forKey: "notchClipHotkeyKey")
+        d.set(quickNoteHotkeyEnabled, forKey: "notchQuickNoteHotkey")
         d.set(clipAutoPaste, forKey: "notchClipAutoPaste")
         if let data = try? JSONEncoder().encode(globalHotkeys) {
             d.set(data, forKey: "notchGlobalHotkeys")
