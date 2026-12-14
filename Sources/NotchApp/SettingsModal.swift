@@ -1249,18 +1249,13 @@ struct SettingsModalView: View {
                         .accessibilityLabel(tr("set.hkDupHint"))
                     }
                     Divider().background(Color.white.opacity(0.07))
-                    // La nota rápida (⌥ derecho) no es configurable:
-                    // una fila más de la misma tarjeta, no una tarjeta
-                    // entera para una línea de texto.
-                    HStack(spacing: 10) {
-                        SetIconBox(icon: "hand.raised.fill", accent: settings.accent)
-                        Text(tr("set.hkNoteSub"))
-                            .font(.caption2)
-                            .foregroundStyle(Color.white.opacity(0.55))
-                            .fixedSize(horizontal: false, vertical: true)
-                        Spacer()
-                    }
-                    .padding(.horizontal, SetL.rowH).padding(.vertical, SetL.rowV)
+                    // Nota rápida (⌥ derecho): no es configurable como
+                    // doble toque, pero sí se puede activar/desactivar.
+                    IconToggleRow(icon: "hand.raised.fill",
+                                  label: tr("set.hkNote"),
+                                  subtitle: tr("set.hkNoteSub"),
+                                  isOn: $settings.quickNoteHotkeyEnabled,
+                                  accent: settings.accent) { }
                 }
             }
             // El portapapeles vive con su atajo (antes en Comportamiento).
@@ -2396,6 +2391,8 @@ private enum NotchNews {
     }
 
     static let releases: [Release] = [
+        Release(version: "v1.8.1", date: "14 dic 2026", bullets: [
+            "news.v181a"]),
         Release(version: "v1.8.0", date: "13 dic 2026", bullets: [
             "news.v180a", "news.v180b"]),
         Release(version: "v1.7.5", date: "13 dic 2026", bullets: [
