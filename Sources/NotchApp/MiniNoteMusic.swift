@@ -13,9 +13,10 @@ final class QuickNoteStore: ObservableObject {
     /// sin permiso, se usa el campo de la vista.
     func installHotKey(onTap: @escaping () -> Void) {
         monitor = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { event in
-            if event.modifierFlags.contains(.option) && event.keyCode == 61 {
-                onTap()
-            }
+            guard NotchSettings.shared.quickNoteHotkeyEnabled else { return }
+            // Solo al pulsar (el evento llega con el flag .option activo).
+            guard event.modifierFlags.contains(.option), event.keyCode == 61 else { return }
+            onTap()
         }
     }
 
