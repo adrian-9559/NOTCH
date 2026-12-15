@@ -79,24 +79,45 @@ struct NotchRootView: View {
         }
     }
 
-    /// Píldora de navbar con bocadillo propio al pasar el ratón (A):
-    /// el tooltip nativo no sale con el panel sin activar.
+    /// Número de dos cifras de una pestaña dentro del orden visible:
+    /// es el índice grabado en la lectura central y en la placa de
+    /// hover (01…13). Si la pestaña está oculta, dos guiones.
+    private func navNumber(_ title: String, in tabs: [(title: String, view: AnyView)]) -> String {
+        guard let i = tabs.firstIndex(where: { $0.title == title }) else { return "—" }
+        return String(format: "%02d", i + 1)
+    }
+
+    /// Título visible de una pestaña por su id.
+    private func tabTitle(_ title: String) -> String {
+        NotchTab(rawValue: title)?.title ?? title
+    }
+
+    /// Ranura de navbar con placa de hover propia (el tooltip nativo
+    /// no sale con el panel sin activar). La placa se despliega desde
+    /// el borde exterior de la ranura: en el grupo izquierdo crece
+    /// hacia la derecha y en el derecho hacia la izquierda, así nunca
+    /// se sale del panel aunque el nombre sea largo.
     @ViewBuilder
-    private func navCell(_ tab: (title: String, view: AnyView), selected: Bool) -> some View {
+    private func navCell(_ tab: (title: String, view: AnyView), selected: Bool,
+                         num: String, atLeft: Bool) -> some View {
         let tabId = NotchTab(rawValue: tab.title)
+        let hovered = navHover.tab == tab.title
         NavButton(
             title: tabId?.title ?? tab.title,
             icon: tabId?.icon ?? "gearshape",
-            selected: selected
+            index: num,
+            selected: selected,
+            hovered: hovered
         ) {
             withAnimation(.snappy(duration: 0.22)) {
                 selectedTitle = tab.title
                 fputs("NOTCH-TAB → \(tab.title)\n", stderr)
             }
         }
-        .overlay(alignment: .bottom) {
-            if navHover.tab == tab.title {
-                NavBubble(text: tabId?.title ?? tab.title)
+        .overlay(alignment: atLeft ? .bottomLeading : .bottomTrailing) {
+            if hovered {
+                NavBubble(text: tabId?.title ?? tab.title, index: num,
+                          atLeft: atLeft)
             }
         }
         // Frame para el hover por polling (las tracking areas no llegan).
@@ -167,44 +188,51 @@ struct NotchRootView: View {
             }
         } label: {
             Image(systemName: "ellipsis")
-                .font(.system(size: 10, weight: .bold))
-                .frame(width: 26, height: 20)
+                .font(.system(size: 9, weight: .bold))
+                .frame(width: 26, height: 22)
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
-        // La píldora va FUERA del menú: `menuStyle(.borderlessButton)`
+        // La ranura va FUERA del menú: `menuStyle(.borderlessButton)`
         // descarta el background puesto dentro del label, y el botón
-        // se quedaba sin fondo (a diferencia del resto de píldoras).
-        .padding(2)
+        // se quedaba sin fondo (a diferencia del resto de ranuras).
+        .padding(.horizontal, 2)
+        .padding(.vertical, 1)
         .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(Color.white.opacity(0.10))
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(Theme.surface)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(Color.white.opacity(0.10), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(Theme.hairlineStrong, lineWidth: 1)
         )
         .help(tr("nav.more"))
     }
 
     /// Insignia de tareas: icono + contador (neutra al idioma, para
     /// que el ancho reservado en `NavLayout.badgeWidth` sirva en es,
-    /// en, fr y de por igual).
+    /// en, fr y de por igual). Placa de lectura del riel.
     private var taskBadge: some View {
-        HStack(spacing: 3) {
+        HStack(spacing: 4) {
             Image(systemName: "checklist")
-                .font(.system(size: 9, weight: .bold))
+                .font(.system(size: 8, weight: .bold))
             Text("\(taskStore.openCount)")
-                .font(.system(size: 11, weight: .semibold))
+                .font(Theme.label(10))
                 .monospacedDigit()
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
         }
         .foregroundStyle(settings.accent)
-        .padding(.horizontal, 6)
-        .padding(.vertical, 3)
-        .background(Capsule().fill(settings.accent.opacity(0.15)))
+        .frame(width: 38, height: 22)
+        .background(
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .fill(settings.accent.opacity(0.10))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .strokeBorder(settings.accent.opacity(0.32), lineWidth: 1)
+        )
     }
 
     /// Aviso de que el modo examen está activo, visible desde
@@ -214,11 +242,14 @@ struct NotchRootView: View {
         Image(systemName: "moon.fill")
             .font(.system(size: 9, weight: .bold))
             .foregroundStyle(Color(hex: "E0574B"))
-            .frame(maxWidth: .infinity)
-            .frame(height: NavLayout.pillHeight)
+            .frame(width: 38, height: 22)
             .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(Color(hex: "E0574B").opacity(0.20))
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(Color(hex: "E0574B").opacity(0.12))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .strokeBorder(Color(hex: "E0574B").opacity(0.35), lineWidth: 1)
             )
             .help(tr("focus.examOn"))
     }
@@ -229,20 +260,22 @@ struct NotchRootView: View {
     private var deliveryBadge: some View {
         HStack(spacing: 3) {
             Image(systemName: deliveries.badgeIcon)
-                .font(.system(size: 9, weight: .bold))
+                .font(.system(size: 8, weight: .bold))
             Text(deliveries.badgeCountdown)
-                .font(.system(size: 10, weight: .semibold))
+                .font(Theme.label(9))
                 .monospacedDigit()
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
         }
         .foregroundStyle(Color(hex: "E0574B"))
-        .padding(.horizontal, 4)
-        .frame(maxWidth: .infinity)
-        .frame(height: NavLayout.pillHeight)
+        .frame(width: 38, height: 22)
         .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(Color(hex: "E0574B").opacity(0.18))
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .fill(Color(hex: "E0574B").opacity(0.10))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .strokeBorder(Color(hex: "E0574B").opacity(0.32), lineWidth: 1)
         )
         .help(deliveries.detail)
     }
@@ -364,13 +397,17 @@ struct NotchRootView: View {
                         HStack(spacing: 0) {
                             HStack(spacing: NavLayout.pillSpacing) {
                                 ForEach(parts.left, id: \.title) { t in
-                                    navCell(t, selected: t.title == selectedTitle)
+                                    navCell(t, selected: t.title == selectedTitle,
+                                            num: navNumber(t.title, in: tabs),
+                                            atLeft: true)
                                 }
                             }
                             .frame(width: side, alignment: .leading)
 
-                            // El notch físico vive aquí: ni una píldora
-                            // puede entrar (0 si no hay notch).
+                            // El notch físico vive aquí: ni una ranura
+                            // puede entrar (0 si no hay notch). Es
+                            // espacio físicamente oculto, así que no
+                            // se dibuja nada dentro.
                             // `Spacer` y no `Color.clear`: este último
                             // sin altura acotada se expande y la fila
                             // crecía de golpe, haciendo el panel
@@ -405,7 +442,9 @@ struct NotchRootView: View {
                                 }
                                 .frame(width: NavLayout.badgeWidth)
                                 ForEach(parts.right, id: \.title) { t in
-                                    navCell(t, selected: t.title == selectedTitle)
+                                    navCell(t, selected: t.title == selectedTitle,
+                                            num: navNumber(t.title, in: tabs),
+                                            atLeft: false)
                                 }
                                 // Los tres puntos, pegados al engranaje:
                                 // agrupa lo que es «más» con lo que es
@@ -419,12 +458,17 @@ struct NotchRootView: View {
                                 } label: {
                                     Image(systemName: "gearshape")
                                         .font(.system(size: 11, weight: .medium))
-                                        .frame(width: 28, height: 19)
+                                        .frame(width: 26, height: 22)
                                         .background(
                                             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                                .fill(Color.white.opacity(0.10))
+                                                .fill(Theme.surface)
                                         )
-                                        .padding(4)
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                                .strokeBorder(Theme.hairlineStrong, lineWidth: 1)
+                                        )
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
                                 }
                                 .buttonStyle(.plain)
                                 .foregroundStyle(Color.white.opacity(0.72))
@@ -432,8 +476,12 @@ struct NotchRootView: View {
                             }
                             .frame(width: side, alignment: .trailing)
                         }
-                        .padding(.top, 12)
-                        .padding(.bottom, 9)
+                        // Altura exacta de la fila: la aguja de la
+                        // estación activa muere en el riel de abajo
+                        // (32 + 2pt de aire).
+                        .frame(height: NavButton.height)
+                        .padding(.top, 10)
+                        .padding(.bottom, 2)
                         .padding(.horizontal, NavLayout.padding)
                         // El bocadillo de la pestaña cuelga hacia el
                         // contenido: sin zIndex el ScrollView (hermano
@@ -441,10 +489,19 @@ struct NotchRootView: View {
                         // nombre quedaba «detrás de las cosas».
                         .zIndex(1)
 
-                        // Separador fino a todo el ancho, como Lumio.
-                        Rectangle()
-                            .fill(Color.white.opacity(0.16))
-                            .frame(height: 1)
+                        // Riel graduado: filete principal (donde
+                        // terminan las muescas) y segundo filo casi
+                        // invisible, como el doble bisel de un
+                        // instrumento. Ocupa todo el ancho, también el
+                        // hueco del notch: el riel es continuo.
+                        VStack(spacing: 2) {
+                            Rectangle()
+                                .fill(Color.white.opacity(0.13))
+                                .frame(height: 1)
+                            Rectangle()
+                                .fill(Color.white.opacity(0.045))
+                                .frame(height: 1)
+                        }
 
                         // Altura según el contenido de cada pestaña: lo
                         // que tiene poco (Música) encoge el panel y lo que
@@ -683,73 +740,113 @@ struct NotchRootView: View {
     }
 }
 
-/// Bocadillo con el nombre de la pestaña (bocadillo propio, A).
-/// Vidrio oscuro con filo de acento; cuelga bajo la píldora.
+/// Placa de la pestaña bajo el ratón: índice de acento, filete y
+/// nombre en mono con tracking, como una etiqueta grabada que cuelga
+/// del riel (el tooltip nativo no sale con el panel sin activar).
 private struct NavBubble: View {
     var text: String
+    var index: String
+    var atLeft: Bool
     @ObservedObject private var settings = NotchSettings.shared
 
     var body: some View {
-        Text(text)
-            .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(Color.white.opacity(0.92))
-            .fixedSize(horizontal: true, vertical: false)
-            .padding(.horizontal, 9).padding(.vertical, 4)
-            .background(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(Color.black.opacity(0.9))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .stroke(settings.accent.opacity(0.5), lineWidth: 1)
-            )
-            .liquidGlass(NotchSettings.shared.liquidGlass, radius: 7)
-            .shadow(color: .black.opacity(0.5), radius: 4, y: 2)
-            .offset(y: 30)
-            .transition(.opacity.combined(with: .move(edge: .top)))
+        HStack(spacing: 6) {
+            Text(index)
+                .font(Theme.label(8))
+                .tracking(1)
+                .foregroundStyle(settings.accent)
+                .monospacedDigit()
+            Rectangle()
+                .fill(Theme.hairlineStrong)
+                .frame(width: 1, height: 9)
+            Text(text.uppercased())
+                .font(Theme.label(8.5))
+                .tracking(1.3)
+                .foregroundStyle(Theme.ink)
+        }
+        .lineLimit(1)
+        .fixedSize(horizontal: true, vertical: false)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(Theme.surface)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(Theme.hairlineStrong, lineWidth: 1)
+        )
+        // Marca de acento en el filo superior: la placa «señala» la
+        // ranura que la ha abierto.
+        .overlay(alignment: atLeft ? .topLeading : .topTrailing) {
+            Rectangle()
+                .fill(settings.accent)
+                .frame(width: 14, height: 1.5)
+                .offset(x: atLeft ? 8 : -8, y: -0.75)
+        }
+        .liquidGlass(NotchSettings.shared.liquidGlass, radius: 6)
+        .shadow(color: .black.opacity(0.55), radius: 6, y: 3)
+        .offset(y: 32)
+        .transition(.opacity.combined(with: .move(edge: .top)))
     }
 }
 
-/// Botón de la navbar: píldora con degradado de acento al seleccionar,
-/// borde sutil y brillo. Pequeño para caber a la izquierda del notch.
+/// Ranura de la navbar: icono desnudo y estación numerada sobre el
+/// riel graduado. Sin cajas (el riel separa): la estación activa se
+/// marca con el índice en acento y una aguja que se apoya en el riel.
 private struct NavButton: View {
     var title: String
     var icon: String
+    /// Índice grabado (01…13) en el orden visible.
+    var index: String
     var selected: Bool
+    var hovered: Bool
     var action: () -> Void
     @ObservedObject private var settings = NotchSettings.shared
 
+    /// Alto de la ranura: icono (21) + índice (9) + aguja (2).
+    static let height: CGFloat = 32
+
     var body: some View {
         Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: 10, weight: .semibold))
-                .frame(width: 26, height: 20)
-                .background(pillBg)
-                .overlay(
-                    RoundedRectangle(cornerRadius: Theme.radiusControl, style: .continuous)
-                        .stroke(Color.white.opacity(selected ? 0.25 : 0.08), lineWidth: 1)
+            ZStack(alignment: .bottom) {
+                VStack(spacing: 0) {
+                    Image(systemName: icon)
+                        .font(.system(size: 11, weight: selected ? .semibold : .medium))
+                        .foregroundStyle(selected ? Theme.ink
+                                         : Color.white.opacity(hovered ? 0.90 : 0.58))
+                        .frame(width: 26, height: 21)
+                    Text(index)
+                        .font(Theme.label(7))
+                        .tracking(0.4)
+                        .monospacedDigit()
+                        .foregroundStyle(selected ? settings.accent
+                                         : Color.white.opacity(hovered ? 0.50 : 0.32))
+                        .frame(height: 9)
+                        // El índice es decorativo: el nombre de la
+                        // ranura ya lo da el label del botón.
+                        .accessibilityHidden(true)
+                }
+                .frame(width: 26, height: Self.height - 2)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(hovered && !selected ? Theme.surfaceHi : Color.clear)
                 )
-                .scaleEffect(selected ? 1.0 : 0.96)
-                // Área de clic mayor que la píldora visual.
-                .padding(2)
+                // Aguja de la estación activa: muere en el riel.
+                Capsule(style: .continuous)
+                    .fill(settings.accent)
+                    .frame(width: selected ? 14 : 0, height: 1.5)
+                    .shadow(color: settings.accent.opacity(0.65), radius: 3)
+            }
+            .frame(width: NavLayout.pillWidth, height: Self.height)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .foregroundStyle(selected ? Color.white : Color.white.opacity(0.72))
         .help(title)
+        .accessibilityLabel(title)
         .controlSize(.mini)
-        .animation(.snappy(duration: 0.22), value: selected)
-    }
-
-    @ViewBuilder
-    private var pillBg: some View {
-        if selected {
-            // Acento plano: sin degradado ni brillo.
-            RoundedRectangle(cornerRadius: Theme.radiusControl, style: .continuous)
-                .fill(settings.accent)
-        } else {
-            RoundedRectangle(cornerRadius: Theme.radiusControl, style: .continuous)
-                .fill(Theme.surfaceHi)
-        }
+        .animation(.snappy(duration: 0.18), value: selected)
+        .animation(.easeOut(duration: 0.14), value: hovered)
     }
 }
 
