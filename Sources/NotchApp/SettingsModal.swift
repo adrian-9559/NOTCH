@@ -1319,7 +1319,9 @@ struct SettingsModalView: View {
         let recording = recordingAction == action
         // Misma tecla en dos acciones: solo dispara la primera. Se
         // marca en ámbar para que se vea el conflicto sin abrir nada.
-        let dup = !key.isEmpty && duplicates.contains(key.lowercased())
+        let normKey = HotkeyBinding.parse(key)?.canonical ?? key.lowercased()
+        let dup = !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && duplicates.contains(normKey)
         // Una sola línea con columnas fijas (tecla, Asignar, Quitar y
         // toggle): antes la segunda línea se indentaba a mano y cada
         // botón cambiaba de sitio según tuviera tecla o no.
@@ -1368,44 +1370,69 @@ struct SettingsModalView: View {
     }
 
     private func hotkeyLabel(action: HotkeyAction, key: String) -> String {
-        if key.isEmpty {
+        if key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return action == .clipboard ? tr("set.hkKey⌘") : tr("set.hkUnassigned")
         }
+        // Acorde (⌘⌥V…): una pulsación; tecla suelta: doble toque.
+        if let b = HotkeyBinding.parse(key), b.isChord { return b.display }
         return "«\(key)» ×2"
     }
 
-    /// Teclas asignadas a más de una acción (en minúsculas): solo
-    /// dispara la primera, así que se marcan en ámbar. Las vacías no
-    /// cuentan (el legado doble-⌘ no colisiona con letras).
+    /// Atajos asignados a más de una acción (canónicos en minúsculas):
+    /// solo dispara la primera, así que se marcan en ámbar. Los vacíos
+    /// no cuentan (el legado doble-⌘ no colisiona con letras).
     private var duplicateKeys: Set<String> {
         var seen = Set<String>()
         var dup = Set<String>()
         for a in HotkeyAction.allCases {
-            let k = (settings.globalHotkeys[a.rawValue] ?? a.defaultKey).lowercased()
-            guard !k.isEmpty else { continue }
+            let raw = settings.globalHotkeys[a.rawValue] ?? a.defaultKey
+            guard !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+            let k = HotkeyBinding.parse(raw)?.canonical ?? raw.lowercased()
             if !seen.insert(k).inserted { dup.insert(k) }
         }
         return dup
     }
 
-    /// Grabador local: consume la próxima tecla; Esc cancela.
+    /// Grabador local: consume la próxima pulsación; Esc cancela.
+    ///
+    /// - Sin modificadores: guarda la tecla suelta (doble toque).
+    /// - Con ⌘/Ctrl/⌥/⇧: guarda el acorde (`cmd+opt+v`, una pulsación).
     private func startKeyRecording(for action: HotkeyAction) {
         stopKeyRecording()
         recordingAction = action
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { ev in
-            if ev.keyCode == 53 { // Esc
+            let mods = ev.modifierFlags
+            let plain = !mods.contains(.command) && !mods.contains(.control)
+                && !mods.contains(.option) && !mods.contains(.shift)
+            // Esc pelao cancela; con modificadores es un acorde válido.
+            if ev.keyCode == 53 && plain {
                 self.stopKeyRecording()
                 return nil
             }
             guard let ch = ev.charactersIgnoringModifiers, !ch.isEmpty else { return nil }
-            let key = String(ch.prefix(1)).lowercased()
-            self.settings.globalHotkeys[action.rawValue] = key
+            let hasMods = !plain
+            var k = String(ch.prefix(1)).lowercased()
+            if k == " " { k = "space" }
+            guard HotkeyBinding.normKey(k) != nil else { return nil }
+            let value: String
+            if hasMods {
+                var parts: [String] = []
+                if mods.contains(.command) { parts.append("cmd") }
+                if mods.contains(.control) { parts.append("ctrl") }
+                if mods.contains(.option) { parts.append("opt") }
+                if mods.contains(.shift) { parts.append("shift") }
+                parts.append(k)
+                value = parts.joined(separator: "+")
+            } else {
+                value = k
+            }
+            self.settings.globalHotkeys[action.rawValue] = value
             self.settings.globalHotkeysOn[action.rawValue] = true
             if action == .clipboard {
                 // Fuente única: el legado leía estas dos claves y el
                 // gestor nuevo ya no las necesita, pero se mantienen
                 // sincronizadas para no dejar dos verdades distintas.
-                self.settings.clipHotkeyKey = key
+                self.settings.clipHotkeyKey = value
                 self.settings.clipHotkeyEnabled = true
             }
             HotkeyManager.shared.reload()
@@ -2391,6 +2418,8 @@ private enum NotchNews {
     }
 
     static let releases: [Release] = [
+        Release(version: "v1.8.2", date: "15 dic 2026", bullets: [
+            "news.v182a"]),
         Release(version: "v1.8.1", date: "14 dic 2026", bullets: [
             "news.v181a"]),
         Release(version: "v1.8.0", date: "13 dic 2026", bullets: [

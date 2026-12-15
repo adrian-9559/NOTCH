@@ -1,6 +1,7 @@
 #if os(macOS)
 import AppKit
 import Foundation
+import NotchCore
 
 /// Acciones que se pueden disparar con un atajo global (doble toque).
 enum HotkeyAction: String, CaseIterable, Identifiable {
@@ -55,8 +56,10 @@ enum HotkeyAction: String, CaseIterable, Identifiable {
     }
 }
 
-/// Gestor de atajos globales configurables. Un solo monitor global;
-/// cada acción se dispara con doble toque de su tecla (<0,35 s).
+/// Gestor de atajos globales configurables. Un solo monitor global.
+/// Dos formas de disparo (ver `HotkeyBinding`):
+/// - Tecla suelta (`"v"`): DOBLE TOQUE (<0,35 s). No roba la escritura.
+/// - Acorde (`"cmd+opt+v"`): UNA pulsación con modificadores.
 /// El monitor NO consume eventos: escribir sigue funcionando.
 final class HotkeyManager {
     static let shared = HotkeyManager()
@@ -99,16 +102,20 @@ final class HotkeyManager {
         var fired: HotkeyAction?
         for action in HotkeyAction.allCases {
             guard isEnabled(action, settings: settings) else { continue }
-            let key = binding(for: action, settings: settings)
-            if key.isEmpty {
-                // Legado solo para clipboard: doble ⌘ derecho.
-                guard action == .clipboard else { continue }
-                if handleRightCommandDoubleTap(event, action: action), fired == nil {
+            let raw = binding(for: action, settings: settings)
+            guard let b = HotkeyBinding.parse(raw) else {
+                // Vacío o inválido: solo el legado (doble ⌘ derecho)
+                // del portapapeles sigue vivo; el resto no dispara.
+                if raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                   action == .clipboard,
+                   handleRightCommandDoubleTap(event, action: action), fired == nil {
                     fired = action
                 }
                 continue
             }
-            if handleKeyDoubleTap(event, action: action, key: key), fired == nil {
+            if b.isChord {
+                if handleChord(event, binding: b), fired == nil { fired = action }
+            } else if handleKeyDoubleTap(event, action: action, key: b.key), fired == nil {
                 fired = action
             }
         }
@@ -167,6 +174,25 @@ final class HotkeyManager {
             lastDown[id] = now
             return false
         }
+    }
+
+    /// Acorde con modificadores (`cmd+opt+v`): UNA pulsación basta.
+    ///
+    /// Los modificadores deben coincidir EXACTOS (ni uno más ni uno
+    /// menos) para no robar atajos del sistema ni de otras apps: un
+    /// `cmd+opt+v` no dispara con `cmd+v` ni con `cmd+ctrl+opt+v`.
+    /// Se ignoran las repeticiones por mantener pulsado y Fn/BloqMayús.
+    private func handleChord(_ event: NSEvent, binding b: HotkeyBinding) -> Bool {
+        guard event.type == .keyDown, !event.isARepeat else { return false }
+        let f = event.modifierFlags
+        let mods = (cmd: f.contains(.command), ctrl: f.contains(.control),
+                    opt: f.contains(.option), shift: f.contains(.shift))
+        // Tecla física en minúsculas (Shift no cambia la identidad).
+        var k = (event.charactersIgnoringModifiers ?? "").lowercased()
+        if k == " " { k = "space" } else { k = String(k.prefix(1)) }
+        guard !k.isEmpty else { return false }
+        return b.matches(cmd: mods.cmd, ctrl: mods.ctrl, opt: mods.opt,
+                         shift: mods.shift, key: k)
     }
 
     /// Legado: doble ⌘ DERECHO (keyCode 54) para el portapapeles.
