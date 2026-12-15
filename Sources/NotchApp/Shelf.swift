@@ -292,9 +292,11 @@ extension Notification.Name {
 
 /// Muñeco de la estantería: «portador geométrico».
 ///
-/// Cuerpo cápsula con visor de acento, brazos y pies; respira, parpadea
-/// y reacciona al arrastre y a la suelta de un archivo. Decorativo:
-/// `accessibilityHidden` porque el estado ya lo comunica `shelf.lastAction`.
+/// Cabeza-cuerpo con visor, cara de dos ojos de acento, antena con
+/// luz, brazos articulados y pies; respira, parpadea, mira alrededor,
+/// se inclina al arrastrar y celebra la suelta (salto + brazos arriba).
+/// Decorativo: `accessibilityHidden` porque el estado ya lo comunica
+/// `shelf.lastAction`.
 struct ShelfBuddy: View {
     var targeted = false
     var celebrating = false
@@ -302,47 +304,95 @@ struct ShelfBuddy: View {
     @State private var breathe = false
     @State private var blink = false
 
+    /// Ojos: de 6 pt a 1,5 pt al parpadear.
+    private var eyeH: CGFloat { blink ? 1.5 : 6 }
+    /// Brazos arriba celebrando; en reposo, ligeramente abiertos.
+    private var armAngle: Double { celebrating ? 34 : (targeted ? 14 : 7) }
+
     var body: some View {
-        VStack(spacing: 2) {
-            ZStack {
-                Capsule(style: .continuous)
-                    .fill(Theme.surfaceHi)
-                    .frame(width: 26, height: 34)
-                    .overlay(
-                        Capsule(style: .continuous)
-                            .stroke(Theme.hairlineStrong, lineWidth: 1)
-                    )
-                // Brazos.
-                HStack(spacing: 28) {
-                    Capsule().fill(Theme.surface).frame(width: 4, height: 14)
-                    Capsule().fill(Theme.surface).frame(width: 4, height: 14)
-                }
-                .offset(y: 3)
-                // Visor: el único acento del muñeco.
-                RoundedRectangle(cornerRadius: 2.5, style: .continuous)
-                    .fill(Theme.accent)
-                    .frame(width: 14, height: blink ? 1.5 : 6)
-                    .shadow(color: Theme.accent.opacity(celebrating ? 0.8 : 0.45), radius: 3)
-                    .offset(y: -3)
-            }
-            .frame(width: 36, height: 34)
-            // Pies.
-            HStack(spacing: 4) {
-                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                    .fill(Theme.ink3).frame(width: 8, height: 3)
-                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                    .fill(Theme.ink3).frame(width: 8, height: 3)
-            }
+        ZStack(alignment: .bottom) {
+            // Sombra en el suelo: se encoge al saltar (despega).
+            Ellipse()
+                .fill(Color.black.opacity(0.45))
+                .frame(width: celebrating ? 15 : 27, height: 5)
+                .blur(radius: 3)
+                .offset(y: 2)
+
+            character
         }
-        .frame(width: 40, height: 44)
-        .offset(y: breathe ? -1 : 1)
+        .frame(width: 50, height: 60)
+        .accessibilityHidden(true)
+    }
+
+    private var character: some View {
+        VStack(spacing: 1) {
+            // Antena con luz de acento (pulsa al celebrar).
+            ZStack(alignment: .bottom) {
+                Capsule().fill(Theme.ink3).frame(width: 1.5, height: 7)
+                Circle()
+                    .fill(Theme.accent)
+                    .frame(width: 5, height: 5)
+                    .shadow(color: Theme.accent.opacity(celebrating ? 0.9 : 0.55),
+                            radius: celebrating ? 4 : 2.5)
+            }
+            .frame(height: 7)
+
+            // Cuerpo + brazos por detrás.
+            ZStack {
+                HStack(spacing: 25) {
+                    arm(flip: true)
+                    arm(flip: false)
+                }
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(Theme.surfaceHi)
+                    .frame(width: 30, height: 40)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(Theme.hairlineStrong, lineWidth: 1)
+                    )
+                // Visor: cara con dos ojos de acento.
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(Theme.base)
+                    .frame(width: 22, height: 14)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(Theme.hairlineStrong, lineWidth: 1)
+                    )
+                    .overlay {
+                        HStack(spacing: 6) {
+                            eye
+                            eye
+                        }
+                    }
+                    .offset(y: -6)
+                    .shadow(color: Theme.accent.opacity(targeted ? 0.35 : 0),
+                            radius: 6)
+                // Rejilla de pecho.
+                VStack(spacing: 3) {
+                    Capsule().fill(Theme.ink3.opacity(0.55)).frame(width: 14, height: 1.5)
+                    Capsule().fill(Theme.ink3.opacity(0.35)).frame(width: 9, height: 1.5)
+                }
+                .offset(y: 10)
+            }
+            .frame(width: 50, height: 40)
+
+            // Pies.
+            HStack(spacing: 6) {
+                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                    .fill(Theme.ink3).frame(width: 9, height: 4)
+                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                    .fill(Theme.ink3).frame(width: 9, height: 4)
+            }
+            .offset(y: -2)
+        }
+        .offset(y: (breathe ? -1.5 : 1.5) + (celebrating ? -7 : 0))
         .rotationEffect(.degrees(targeted ? -6 : 0))
-        .scaleEffect(celebrating ? 1.08 : 1)
+        .scaleEffect(celebrating ? 1.06 : 1)
         .animation(reduceMotion ? .easeOut(duration: Theme.durFast)
                    : .easeInOut(duration: 3.2).repeatForever(autoreverses: true),
                    value: breathe)
         .animation(.easeOut(duration: 0.18), value: targeted)
-        .animation(.spring(response: 0.28, dampingFraction: 0.5), value: celebrating)
+        .animation(.spring(response: 0.3, dampingFraction: 0.45), value: celebrating)
         .onAppear {
             guard !reduceMotion else { return }
             breathe = true
@@ -359,7 +409,25 @@ struct ShelfBuddy: View {
                 withAnimation(.easeOut(duration: 0.1)) { blink = false }
             }
         }
-        .accessibilityHidden(true)
+    }
+
+    private var eye: some View {
+        RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+            .fill(Theme.accent)
+            .frame(width: 4.5, height: eyeH)
+            .shadow(color: Theme.accent.opacity(0.55), radius: 2)
+            .animation(.easeOut(duration: 0.1), value: blink)
+    }
+
+    /// Brazo cápsula articulado desde el hombro (anchor .top).
+    private func arm(flip: Bool) -> some View {
+        Capsule()
+            .fill(Theme.surface)
+            .overlay(Capsule().strokeBorder(Theme.hairline, lineWidth: 1))
+            .frame(width: 5, height: 18)
+            .rotationEffect(.degrees(flip ? -armAngle : armAngle), anchor: .top)
+            .animation(.spring(response: 0.3, dampingFraction: 0.5),
+                       value: armAngle)
     }
 }
 
