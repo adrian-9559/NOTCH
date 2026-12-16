@@ -93,6 +93,8 @@ final class AgentToastState: ObservableObject {
     func announce(title: String, subtitle: String, colorHex: String?) {
         // Modo examen: sin píldora (queda registrada para revisarla al salir).
         guard !ExamMode.shared.shouldMute(title) else { return }
+        // Calma de agentes: tampoco al reprogramar un pospuesto.
+        guard !NotchSettings.shared.agentQuiet else { return }
         guard isBlocked?() != true else { return }
         snoozeWork?.cancel()
         gen += 1
@@ -160,6 +162,7 @@ final class AgentToastController {
 
     func show(session: AgentSession) {
         guard NotchSettings.shared.agentToastEnabled else { return }
+        guard !NotchSettings.shared.agentQuiet else { return }
         guard isPanelVisible?() != true else { return }
         // El detail de un done es el snapshot (path): acorta ~/.
         var detail = (session.detail ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -176,6 +179,7 @@ final class AgentToastController {
     /// píldora para toda la petición en vez de una por subagente).
     func showSummary(title: String, subtitle: String) {
         guard NotchSettings.shared.agentToastEnabled else { return }
+        guard !NotchSettings.shared.agentQuiet else { return }
         guard isPanelVisible?() != true else { return }
         state.announce(
             title: title,

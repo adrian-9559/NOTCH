@@ -1,4 +1,5 @@
 #if os(macOS)
+import NotchCore
 import SwiftUI
 
 /// Preferencias persistidas de NOTCH (todo local, sin cuentas).
@@ -38,6 +39,16 @@ final class NotchSettings: ObservableObject {
     }
     /// Píldora clicable al necesitarte un agente (abre el panel).
     @Published var waitToastEnabled: Bool {
+        didSet { save() }
+    }
+    /// Avisos de agentes en pausa hasta este instante (epoch, 0 = al
+    /// día). Se pausa desde la pestaña Agentes o desde Ajustes → Avisos.
+    @Published var agentQuietUntil: Double {
+        didSet { save() }
+    }
+    /// Enfriamiento entre avisos de fin del MISMO agente (s): un agente
+    /// que encadena peticiones cortas no suelta una píldora por cada una.
+    @Published var agentCooldownSeconds: Double {
         didSet { save() }
     }
     /// Idioma de NOTCH (es/en/fr/de).
@@ -160,6 +171,9 @@ final class NotchSettings: ObservableObject {
         songToastEnabled = d.object(forKey: "notchSongToast") as? Bool ?? true
         agentToastEnabled = d.object(forKey: "notchAgentToast") as? Bool ?? true
         waitToastEnabled = d.object(forKey: "notchWaitToast") as? Bool ?? true
+        agentQuietUntil = d.object(forKey: "notchAgentQuietUntil") as? Double ?? 0
+        agentCooldownSeconds = d.object(forKey: "notchAgentCooldown") as? Double
+            ?? EpisodeJudge.doneCooldown
         langCode = d.string(forKey: "notchLang") ?? NotchLang.system().rawValue
         songToastSeconds = d.object(forKey: "notchSongToastSecs") as? Double ?? 4.5
         agentToastSeconds = d.object(forKey: "notchAgentToastSecs") as? Double ?? 5.0
@@ -202,6 +216,23 @@ final class NotchSettings: ObservableObject {
 
     var accent: Color { Color(hex: accentHex) }
 
+    // MARK: - Calma de los agentes
+
+    /// ¿Están pausados los avisos de agentes ahora mismo?
+    var agentQuiet: Bool {
+        agentQuietUntil > Date().timeIntervalSince1970
+    }
+
+    /// Pausa los avisos de agentes durante `seconds`.
+    func pauseAgentNotices(for seconds: TimeInterval) {
+        agentQuietUntil = Date().timeIntervalSince1970 + seconds
+    }
+
+    /// Vuelve a permitirlos ya.
+    func resumeAgentNotices() {
+        agentQuietUntil = 0
+    }
+
     /// Títulos visibles en la navbar, en su orden.
     var visibleOrder: [String] {
         tabOrder.filter { !hiddenTabs.contains($0) }
@@ -234,6 +265,8 @@ final class NotchSettings: ObservableObject {
         d.set(songToastEnabled, forKey: "notchSongToast")
         d.set(agentToastEnabled, forKey: "notchAgentToast")
         d.set(waitToastEnabled, forKey: "notchWaitToast")
+        d.set(agentQuietUntil, forKey: "notchAgentQuietUntil")
+        d.set(agentCooldownSeconds, forKey: "notchAgentCooldown")
         d.set(langCode, forKey: "notchLang")
         d.set(songToastSeconds, forKey: "notchSongToastSecs")
         d.set(agentToastSeconds, forKey: "notchAgentToastSecs")
