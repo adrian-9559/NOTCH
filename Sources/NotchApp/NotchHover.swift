@@ -40,7 +40,13 @@ final class NotchHoverController {
 
     /// Llamar cuando el panel se abre por otra vía (menú/luz): no cerrar
     /// hasta que el ratón entre una vez.
-    func disarm() { armed = false; outsideElapsed = 0; enterStreak = 0 }
+    func disarm() { armed = false; outsideElapsed = 0; enterStreak = 0; seenInside = false; lastMouse = nil }
+
+    /// Última posición vista del cursor y si estaba dentro: si el ratón
+    /// NO se ha movido desde que estaba dentro, la que se ha movido es
+    /// la ventana (ver `mouseStill` en HoverLogic).
+    private var lastMouse: NSPoint?
+    private var seenInside = false
 
     private func poll() {
         guard isEnabled, let z = zoneProvider?() else { return }
@@ -50,6 +56,9 @@ final class NotchHoverController {
 
         if !z.visible {
             armed = false; outsideElapsed = 0
+            // Se sigue la pista para la próxima apertura.
+            seenInside = inNotch
+            lastMouse = mouse
             if inNotch {
                 enterStreak += 1
                 // Retardo de apertura (Ajustes → Comportamiento):
@@ -65,19 +74,26 @@ final class NotchHoverController {
             }
             return
         }
+        // ¿Se ha movido el cursor desde el último poll? Sin movimiento
+        // no hay "salida": solo cuenta el abandono real.
+        let moved = lastMouse.map { $0 != mouse } ?? true
+        let still = seenInside && !moved
         if inPanel || inNotch {
             armed = true
             outsideElapsed = 0
-            return
+            seenInside = true
+        } else if !still {
+            seenInside = false
+            if armed { outsideElapsed += interval }
         }
-        // Fuera de todo.
-        if armed {
-            outsideElapsed += interval
-            if HoverLogic.decide(visible: true, inNotch: false, inPanel: false, armed: armed, outsideElapsed: outsideElapsed) == .hide {
-                armed = false
-                outsideElapsed = 0
-                onLeave?()
-            }
+        // (Si sigue quieto donde estaba dentro: se congela el reloj de
+        // fuera y se conserva `seenInside`; al próximo movimiento real
+        // se reevalúa.)
+        lastMouse = mouse
+        if HoverLogic.decide(visible: true, inNotch: inNotch, inPanel: inPanel, armed: armed, outsideElapsed: outsideElapsed, mouseStill: still) == .hide {
+            armed = false
+            outsideElapsed = 0
+            onLeave?()
         }
     }
 }
