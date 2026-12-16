@@ -355,6 +355,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 }
                 guard self.doneGen[s.agent] == gen,
                       self.lastAgentStatus[s.agent] == .done else { return }
+                // Calma: pausa explícita del usuario (chip de Agentes)
+                // o enfriamiento tras el último aviso del mismo agente.
+                guard !NotchSettings.shared.agentQuiet else {
+                    fputs("NOTCH-EPISODE agent=\(s.agent.rawValue) done-quiet (pausa)\n", stderr)
+                    return
+                }
+                guard EpisodeJudge.allowsDoneNotice(
+                    last: self.lastDoneToast[s.agent], now: Date(),
+                    cooldown: NotchSettings.shared.agentCooldownSeconds) else {
+                    fputs("NOTCH-EPISODE agent=\(s.agent.rawValue) done-cooldown\n", stderr)
+                    return
+                }
                 // Solo avisa si lo lanzó el USUARIO (terminal/NOTCH):
                 // los procesos que arranca otra app o que corren en
                 // segundo plano no deben soltar píldoras.
@@ -380,6 +392,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// válvula de seguridad por si un detector se queda clavado).
     private func flushPendingDone() {
         guard !pendingDone.isEmpty else { return }
+        // Si el usuario pausó los avisos, lo pendiente caduca: al
+        // reanudar no debe salir una ráfaga de «hecho» de hace una hora.
+        if NotchSettings.shared.agentQuiet {
+            fputs("NOTCH-EPISODE flush-quiet n=\(pendingDone.count) (descartado)\n", stderr)
+            pendingDone = [:]
+            pendingSince = nil
+            flushRetryGen += 1
+            return
+        }
         let sessions = store.sessions
         let busy = sessions.contains { $0.status == .working || $0.status == .waiting }
         if busy {
@@ -422,8 +443,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     /// Aviso externo (Telegram + WhatsApp) de fin de tarea.
     private func notifyDone(_ msg: String) {
-        // Modo examen: ni Telegram ni WhatsApp. Se corta aquí arriba
-        // para no duplicar el registro (notify() también pregunta).
+        // Modo examen y calma de agentes: ni Telegram ni WhatsApp. Se
+        // corta aquí arriba para no duplicar el registro (notify()
+        // también pregunta).
+        guard !NotchSettings.shared.agentQuiet else { return }
         guard !ExamMode.shared.shouldMute(msg) else { return }
         ExternalNotify.shared.notify(msg, event: .done)
         if ExternalNotify.shared.waOpenDone {
@@ -442,6 +465,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                       self.waitGen[s.agent] == gen,
                       // La pregunta sigue viva en CUALQUIER instancia.
                       self.store.sessions.contains(where: { $0.agent == s.agent && $0.status == .waiting }) else { return }
+                guard !NotchSettings.shared.agentQuiet else {
+                    fputs("NOTCH-EPISODE agent=\(s.agent.rawValue) wait-quiet (pausa)\n", stderr)
+                    return
+                }
                 // Mismo criterio que el done: solo agentes lanzados
                 // por el usuario (ni píldoras ni Telegram/WhatsApp).
                 guard self.store.shouldNotify(s) else {
@@ -465,7 +492,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     private func pumpAgentToast(_ show: @escaping () -> Void, gen: Int, attempt: Int) {
-        guard gen == toastQueueGen, attempt < 12 else { return }
+        guard gen == toastQueueGen else { return }
+        guard attempt < 36 else {
+            fputs("NOTCH-EPISODE toast-dropped (cola llena 3 min)\n", stderr)
+            return
+        }
         if toast.state.visible || agentToast.state.visible || waitToast.state.visible || reminderToast.state.visible || msgToast.state.visible {
             DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
                 self?.pumpAgentToast(show, gen: gen, attempt: attempt + 1)
@@ -482,7 +513,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     private func pumpWaitToast(_ s: AgentSession, gen: Int, attempt: Int) {
-        guard gen == waitQueueGen, attempt < 12 else { return }
+        guard gen == waitQueueGen else { return }
+        // Tres minutos de cola (36 × 5 s): la pregunta sigue viva en
+        // la pestaña Agentes, pero si la píldora se pierde por estar
+        // la cola saturada (música + dones + mensajes) se registra en
+        // el log en vez de evaporarse sin dejar rastro.
+        guard attempt < 36 else {
+            fputs("NOTCH-EPISODE agent=\(s.agent.rawValue) wait-dropped (cola llena 3 min)\n", stderr)
+            return
+        }
         if toast.state.visible || agentToast.state.visible || waitToast.state.visible || reminderToast.state.visible || msgToast.state.visible {
             DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
                 self?.pumpWaitToast(s, gen: gen, attempt: attempt + 1)

@@ -113,8 +113,11 @@ public extension AgentDetector {
     /// fichero entero: la pregunta está al final del log, y
     /// `String(contentsOfFile:)` leía logs de decenas de MB — un
     /// agente activo (OpenCode escribe su log a cada paso) costaba
-    /// ~530 ms por pasada de2 s. Devuelve nil si no es UTF-8 (mismo
-    /// criterio que antes: los .sqlite se descartan).
+    /// ~530 ms por pasada de2 s. Los binarios (sqlite de Codex, la
+    /// base de OpenCode) se decodifican con pérdidas: sus páginas
+    /// contienen el texto de los logs y las agujas deben poder
+    /// encontrarlo igual (`questionLine` ya descarta lo no imprimible
+    /// al extraer la línea).
     private static func tailOfFile(_ path: String, maxBytes: UInt64 = 65536) -> String? {
         guard let fh = FileHandle(forReadingAtPath: path) else { return nil }
         defer { try? fh.close() }
@@ -129,7 +132,9 @@ public extension AgentDetector {
         for skip in 1..<min(4, data.count) {
             if let s = String(data: data.dropFirst(skip), encoding: .utf8) { return s }
         }
-        return nil
+        // Binario (sqlite/wal): decodificación con pérdidas para que
+        // las agujas encuentren el texto embebido en las páginas.
+        return String(decoding: data, as: UTF8.self)
     }
 
     /// Heurística "needs your yes": busca approval/permission en logs recientes.
@@ -139,11 +144,14 @@ public extension AgentDetector {
     /// log solo cambia al escribir, así que releer los mismos8 KB cada
     ///2 s (hasta ~96 ficheros por pasada) era la mayor parte de la
     /// latencia y de la CPU de `poll`.
+    ///
+    /// OJO: los prompts viven en el TUI, no siempre en fichero (OpenCode
+    /// pregunta en el terminal, no en su sqlite). Por eso la lista cubre
+    /// las redacciones reales de cada CLI (EN + ES) y no solo "approval".
     private func checkWaitingNeedle(in files: [SessionFile]) -> String? {
-        let needles = ["approval", "permission", "waiting", "needs your", "allow?", "confirm", "yes/no", "[y/n]"]
         // Lo más nuevo primero EN GLOBAL (las rutas van en orden fijo y
         // la evidencia reciente podría quedar fuera del prefix).
-        for f in files.sorted(by: { $0.mtime > $1.mtime }).prefix(6)
+        for f in files.sorted(by: { $0.mtime > $1.mtime }).prefix(12)
             where f.mtime.timeIntervalSinceNow > -300 {
             let cached = NeedleCache.shared.lookup(path: f.path, mtime: f.mtime)
             if cached.found {
@@ -152,17 +160,51 @@ public extension AgentDetector {
                 if let hit = cached.hit { return hit }
                 continue
             }
-            guard let full = Self.tailOfFile(f.path) else { continue }
+            guard let full = Self.tailOfFile(f.path), !full.isEmpty else {
+                NeedleCache.shared.store(path: f.path, mtime: f.mtime, hit: nil)
+                continue
+            }
             let raw = String(full.suffix(8000)) // la pregunta está al final
-            if let r = needles.compactMap({ raw.range(of: $0, options: .caseInsensitive) })
-                .min(by: { $0.lowerBound < $1.lowerBound }) {
-                let hit = Self.questionLine(around: r.lowerBound, in: raw) ?? "waiting: \(f.path)"
+            if let r = Self.waitingNeedle(in: raw) {
+                let hit = Self.questionLine(around: r.lowerBound, in: raw)
+                    ?? Self.questionRun(around: r.lowerBound, in: raw)
+                    ?? "waiting: \(f.path)"
                 NeedleCache.shared.store(path: f.path, mtime: f.mtime, hit: hit)
                 return hit
             }
             NeedleCache.shared.store(path: f.path, mtime: f.mtime, hit: nil)
         }
         return nil
+    }
+
+    /// Redacciones reales de "te necesito" en los CLIs (EN + ES).
+    /// Pura para poder testearla sin ficheros ni procesos.
+    /// Devuelve el rango en `raw` (caso original, para pintar la línea).
+    static func waitingNeedle(in raw: String) -> Range<String.Index>? {
+        let needles = [
+            "needs your", "need your approval", "needs approval",
+            "approval required", "permission required", "permission needed",
+            "awaiting your", "waiting for your", "waiting on you",
+            "action required", "input required", "user input",
+            "confirm to proceed", "confirm to continue",
+            "do you want to proceed", "do you want to continue",
+            "shall i proceed", "shall i continue", "should i proceed",
+            "should i continue", "can i proceed",
+            "press enter to", "press any key",
+            "allow?", "allow this", "always allow",
+            "allow once", "allow always", "allow all",
+            "approve", "approval", "permission",
+            "confirm", "yes/no", "[y/n]", "(y/n)", "(y or n)",
+            "are you sure", "is this ok", "is that ok",
+            "your approval", "grant access",
+            "quieres que", "deseas que", "permiso", "autoriz",
+            "confirmar", "continuar?", "continuo?", "procedo?",
+            "¿confirmas", "¿continúo", "¿sigo",
+        ]
+        // Una pasada por aguja sobre el final del log: solo se ejecuta
+        // al cambiar el fichero (el resto lo sirve la caché por mtime).
+        return needles.compactMap({ raw.range(of: $0, options: .caseInsensitive) })
+            .min(by: { $0.lowerBound < $1.lowerBound })
     }
 
     /// Extrae la línea que contiene la pregunta (caso original), limpia de
@@ -184,6 +226,35 @@ public extension AgentDetector {
         guard !line.isEmpty else { return nil }
         if line.count > 160 { line = String(line.prefix(160)) + "…" }
         return line
+    }
+
+    /// Segmento legible alrededor del hallazgo para BINARIOS (sqlite):
+    /// ahí no hay "líneas" (todo va separado por \0) y `questionLine`
+    /// devuelve nil por diseño. Se toma una ventana de ±160 caracteres
+    /// cortada por el \0 o salto más cercano a cada lado, se pelan
+    /// controles/ANSI y se exige alguna palabra legible (≥3 letras):
+    /// sin eso, un id binario cualquiera colaría como "pregunta".
+    static func questionRun(around idx: String.Index, in raw: String) -> String? {
+        let dist = raw.distance(from: raw.startIndex, to: idx)
+        let lo = raw.index(raw.startIndex, offsetBy: max(0, dist - 160))
+        let hi = raw.index(raw.startIndex,
+                           offsetBy: min(raw.count, dist + 160))
+        let window = String(raw[lo..<hi])
+        let rel = dist - raw.distance(from: raw.startIndex, to: lo)
+        guard let widx = window.index(window.startIndex, offsetBy: rel,
+                                      limitedBy: window.endIndex) else { return nil }
+        let left = window[..<widx].lastIndex(where: { $0 == "\0" || $0 == "\n" })
+            .map { window.index(after: $0) } ?? window.startIndex
+        let right = window[widx...].firstIndex(where: { $0 == "\0" || $0 == "\n" })
+            ?? window.endIndex
+        var piece = String(window[left..<right])
+            .replacingOccurrences(of: "\u{1B}\\[[0-9;]*m", with: "", options: .regularExpression)
+            .filter { $0.isASCII && ($0 >= " " || $0 == "\t") }
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard piece.range(of: "[A-Za-zÀ-ÿ]{3,}", options: .regularExpression) != nil,
+              !piece.isEmpty else { return nil }
+        if piece.count > 160 { piece = String(piece.prefix(160)) + "…" }
+        return piece
     }
 }
 
@@ -225,6 +296,9 @@ public enum EpisodeJudge {
     public static let donePersistence: TimeInterval = 45
     /// La pregunta debe seguir ahí este tiempo (evita parpadeos).
     public static let waitPersistence: TimeInterval = 5
+    /// Enfriamiento por defecto entre avisos de fin del MISMO agente.
+    /// Ajustable en Ajustes → Avisos (0 = sin enfriamiento).
+    public static let doneCooldown: TimeInterval = 180
 
     /// ¿Arranca el reloj de done? Solo working/waiting → done con curro.
     public static func shouldStartDoneClock(prev: AgentStatus?, current: AgentStatus, worked: TimeInterval) -> Bool {
@@ -242,6 +316,16 @@ public enum EpisodeJudge {
     /// por episodio: waiting → waiting no re-dispara).
     public static func shouldStartWaitClock(prev: AgentStatus?, current: AgentStatus) -> Bool {
         current == .waiting && prev != .waiting
+    }
+
+    /// ¿Puede salir un aviso de fin para este agente? Con `cooldown` > 0
+    /// se exige que la píldora anterior del mismo agente quede atrás:
+    /// así uno que encadena peticiones cortas no avisa en cada una.
+    /// `last == nil` (nunca avisado) siempre pasa.
+    public static func allowsDoneNotice(last: Date?, now: Date,
+                                        cooldown: TimeInterval) -> Bool {
+        guard cooldown > 0, let last else { return true }
+        return now.timeIntervalSince(last) >= cooldown
     }
 }
 
@@ -331,17 +415,25 @@ private func expandSessionFilesInner(_ pattern: String) -> [SessionFile] {
         var isDir: ObjCBool = false
         fm.fileExists(atPath: expanded, isDirectory: &isDir)
         if isDir.boolValue {
+            // OJO: `contentsOfDirectory` no ordena: hay que pedir la
+            // fecha de TODOS antes de recortar. El `prefix(40)` previo
+            // se quedaba con 40 arbitrarios y en carpetas grandes
+            // (shell/ de OpenCode, con cientos de .out) el más nuevo
+            // —el que trae la pregunta— quedaba fuera y el waiting no
+            // se detectaba nunca.
             let kids = (try? fm.contentsOfDirectory(atPath: expanded)) ?? []
-            for k in kids.prefix(40) {
+            var dated: [SessionFile] = []
+            dated.reserveCapacity(min(kids.count, 400))
+            for k in kids.prefix(400) {
                 let p = (expanded as NSString).appendingPathComponent(k)
                 if let a = try? fm.attributesOfItem(atPath: p),
                    let m = a[.modificationDate] as? Date {
                     // Para .sqlite con -wal, usa el wal si es más nuevo.
-                    out.append(SessionFile(path: p, mtime: m))
+                    dated.append(SessionFile(path: p, mtime: m))
                 }
             }
-            out.sort { $0.mtime > $1.mtime }
-            return Array(out.prefix(10))
+            dated.sort { $0.mtime > $1.mtime }
+            return Array(dated.prefix(10))
         }
         return [SessionFile(path: expanded, mtime: mtime)]
     }

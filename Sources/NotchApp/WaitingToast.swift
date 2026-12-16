@@ -89,6 +89,8 @@ final class WaitingToastState: ObservableObject {
     func announce(title: String, subtitle: String, colorHex: String?) {
         // Modo examen: sin píldora (queda registrada para revisarla al salir).
         guard !ExamMode.shared.shouldMute(title) else { return }
+        // Calma de agentes: tampoco al reprogramar un pospuesto.
+        guard !NotchSettings.shared.agentQuiet else { return }
         guard isBlocked?() != true else { return }
         snoozeWork?.cancel()
         gen += 1
@@ -168,6 +170,7 @@ final class WaitingToastController {
 
     func show(session: AgentSession) {
         guard NotchSettings.shared.waitToastEnabled else { return }
+        guard !NotchSettings.shared.agentQuiet else { return }
         guard isPanelVisible?() != true else { return }
         var detail = (session.detail ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if detail.isEmpty { detail = tr("waiting.tag") }

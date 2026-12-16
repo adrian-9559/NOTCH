@@ -18,6 +18,10 @@ struct ServerEntry: Identifiable, Equatable {
     var pid: Int32
     var proc: String
     var cmd: String
+    /// Comando completo (`ps -o command`, capado): para deducir QUÉ
+    /// sirve el puerto (el nombre de lsof en node/python es solo
+    /// «node»). Se rellena en el mismo barrido que `path`.
+    var cmdFull: String = ""
     var user: String
     var isWeb: Bool
     var title: String?
@@ -75,6 +79,45 @@ struct ServerEntry: Identifiable, Equatable {
         }
     }
 
+    /// ¿Solo escucha en este Mac? `*`/0.0.0.0/:: o una IP LAN exponen
+    /// el puerto a la red (útil saberlo antes de abrirlo en un café).
+    var isLocalOnly: Bool {
+        let h = host.lowercased()
+        return h == "127.0.0.1" || h == "localhost" || h == "::1" || h == "[::1]"
+    }
+
+    /// Qué lo sirve, deducido del comando completo (vite/next/postgres…):
+    /// dice DE QUÉ es el puerto de un vistazo cuando aún no hay título
+    /// HTTP (o cuando el título es genérico como «Vite + React»).
+    var serviceGuess: String? {
+        let c = (cmdFull + " " + proc + " " + path).lowercased()
+        let table: [(String, [String])] = [
+            ("Next.js", ["next-server", "next dev", "next start"]),
+            ("Vite", ["vite"]),
+            ("Nuxt", ["nuxt"]),
+            ("Astro", ["astro"]),
+            ("Expo", ["expo", "metro"]),
+            ("Node dev", ["tsx watch", "ts-node", "nodemon", "--watch"]),
+            ("Django", ["django", "gunicorn", "uvicorn"]),
+            ("Flask", ["flask"]),
+            ("Rails", ["rails", "puma"]),
+            ("PHP dev", ["php -s", "php -S"]),
+            ("Postgres", ["postgres"]),
+            ("Redis", ["redis-server"]),
+            ("Mongo", ["mongod"]),
+            ("MySQL", ["mysqld", "mariadb"]),
+            ("Ollama", ["ollama"]),
+            ("SSH", ["ssh -l", "ssh -r", "ssh -w"]),
+            ("nginx", ["nginx"]),
+            ("Caddy", ["caddy"]),
+            ("Docker", ["docker"]),
+        ]
+        for (name, hints) in table where hints.contains(where: { c.contains($0) }) {
+            return name
+        }
+        return nil
+    }
+
     /// Chip HTTP: 2xx verde, 3xx/4xx ámbar, otro rojo.
     var httpColor: Color {
         guard let c = httpCode else { return Color.white.opacity(0.4) }
@@ -99,6 +142,9 @@ struct ServerEvent: Identifiable, Equatable {
 struct ServerDetail: Equatable {
     var command: String = ""
     var uptime: String = ""
+    /// Carpeta de trabajo del proceso (`lsof -d cwd`): dice A QUÉ
+    /// proyecto pertenece el puerto cuando hay varios checkouts.
+    var cwd: String = ""
 }
 
 // MARK: - Store
@@ -268,6 +314,14 @@ final class ServersStore: ObservableObject {
             if let out = MacPanelReader.run("/bin/ps", ["-p", "\(pid)", "-o", "etime="]) {
                 d.uptime = Self.uptimeLabel(out.trimmingCharacters(in: .whitespacesAndNewlines))
             }
+            // Carpeta de trabajo: dice a qué proyecto pertenece el
+            // puerto cuando hay varios checkouts con el mismo servidor.
+            if let out = MacPanelReader.run("/usr/sbin/lsof", ["-a", "-p", "\(pid)", "-d", "cwd", "-F", "n"]) {
+                let lines = out.split(separator: "\n")
+                if let n = lines.first(where: { $0.hasPrefix("n") }) {
+                    d.cwd = String(n.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+            }
             DispatchQueue.main.async {
                 guard let self else { return }
                 // Solo si la fila sigue ahí (no se ha cerrado entre tanto).
@@ -285,6 +339,14 @@ final class ServersStore: ObservableObject {
         let days = String(raw[..<dash])
         let rest = String(raw[raw.index(after: dash)...])
         return "\(days) d · \(rest)"
+    }
+
+    /// Ruta con `~` en casa: la carpeta del proyecto se lee sin el
+    /// prefijo de `/Users/…`.
+    static func shortHome(_ raw: String) -> String {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        if raw.hasPrefix(home) { return "~" + raw.dropFirst(home.count) }
+        return raw
     }
 
     /// Cierra el proceso que escucha en el puerto (SIGTERM).
@@ -339,6 +401,7 @@ final class ServersStore: ObservableObject {
         // se decide qué filas pueden cerrarse (ver `closable`).
         let pidList = out.map { "\($0.pid)" }.joined(separator: ",")
         var paths: [Int32: String] = [:]
+        var fulls: [Int32: String] = [:]
         if !pidList.isEmpty,
            let ps = MacPanelReader.run("/bin/ps", ["-p", pidList, "-o", "pid=,comm="]) {
             for line in ps.split(separator: "\n") {
@@ -348,7 +411,22 @@ final class ServersStore: ObservableObject {
                 paths[pid] = String(parts[1]).trimmingCharacters(in: .whitespaces)
             }
         }
-        for i in out.indices { out[i].path = paths[out[i].pid] ?? "" }
+        // Comando completo en OTRA sola llamada: con él se deduce QUÉ
+        // sirve cada puerto (en node/python el nombre es solo «node»).
+        if !pidList.isEmpty,
+           let ps = MacPanelReader.run("/bin/ps", ["-p", pidList, "-o", "pid=,command="]) {
+            for line in ps.split(separator: "\n") {
+                let parts = line.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
+                guard parts.count == 2,
+                      let pid = Int32(parts[0].trimmingCharacters(in: .whitespaces)) else { continue }
+                let full = String(parts[1]).trimmingCharacters(in: .whitespaces)
+                fulls[pid] = String(full.prefix(300))
+            }
+        }
+        for i in out.indices {
+            out[i].path = paths[out[i].pid] ?? ""
+            out[i].cmdFull = fulls[out[i].pid] ?? ""
+        }
         return out.sorted { $0.port < $1.port }
     }
 
@@ -657,6 +735,7 @@ struct ServersView: View {
                     || e.user.lowercased().contains(q)
                     || e.path.lowercased().contains(q)
                     || e.host.lowercased().contains(q)
+                    || (e.serviceGuess?.lowercased().contains(q) ?? false)
             }
         }
         switch sort {
@@ -769,6 +848,27 @@ struct ServersView: View {
                             .font(.notchMono(8))
                             .foregroundStyle(Color.white.opacity(0.28))
                             .lineLimit(1)
+                        // Expuesto a la red: avisa (lo local es el
+                        // defecto y no gasta tinta).
+                        if !entry.isLocalOnly {
+                            Text(tr("srv.expLan"))
+                                .font(.notchMono(8))
+                                .foregroundStyle(Color(hex: "E0574B"))
+                                .padding(.horizontal, 5).padding(.vertical, 1)
+                                .background(Capsule().fill(Color(hex: "E0574B").opacity(0.14)))
+                                .help(entry.host)
+                        }
+                        // Qué lo sirve (Next, Vite, Postgres…): cuando el
+                        // título HTTP aún no existe es lo único que dice
+                        // de qué va el puerto.
+                        if let g = entry.serviceGuess {
+                            Text(g)
+                                .font(.notchMono(8))
+                                .foregroundStyle(Color.white.opacity(0.6))
+                                .padding(.horizontal, 5).padding(.vertical, 1)
+                                .background(Capsule().fill(Color.white.opacity(0.07)))
+                                .lineLimit(1)
+                        }
                     }
                 }
 
@@ -862,8 +962,14 @@ struct ServersView: View {
             Divider().background(Color.white.opacity(0.08))
 
             detailRow(label: tr("srv.addr"), value: "\(entry.host):\(entry.port)")
+            detailRow(label: tr("srv.access"),
+                      value: entry.isLocalOnly ? tr("srv.expLocal") : tr("srv.expLan"))
             if let u = d?.uptime, !u.isEmpty {
                 detailRow(label: tr("srv.uptime"), value: u)
+            }
+            // Carpeta del proceso: a qué proyecto pertenece el puerto.
+            if let c = d?.cwd, !c.isEmpty {
+                detailRow(label: tr("srv.cwd"), value: ServersStore.shortHome(c))
             }
             if !entry.path.isEmpty {
                 detailRow(label: tr("srv.path"), value: entry.path)
@@ -882,6 +988,9 @@ struct ServersView: View {
                 copyButton(tr("srv.copyPort"), "\(entry.port)")
                 if let c = d?.command, !c.isEmpty {
                     copyButton(tr("srv.copyCmd"), c)
+                }
+                if let c = d?.cwd, !c.isEmpty {
+                    copyButton(tr("srv.copyCwd"), c)
                 }
                 Spacer()
                 // Abrir/Cerrar ya están en la línea de arriba: aquí solo

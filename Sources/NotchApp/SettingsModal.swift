@@ -1078,6 +1078,20 @@ struct SettingsModalView: View {
                     axRow
                 }
             }
+            // Apartado: calma. El mismo enfriamiento que usa la píldora
+            // de fin y una pausa explícita para toda la sesión.
+            SettingsCard(label: tr("set.calm"), icon: "bell.slash.fill", accent: settings.accent) {
+                VStack(spacing: 2) {
+                    AgentCalmRow(accent: settings.accent)
+                    Divider().background(Color.white.opacity(0.07))
+                    PresetRow(icon: "hourglass", label: tr("set.calmCooldown"),
+                              subtitle: tr("set.calmCooldownSub"),
+                              options: [("—", 0), ("1 min", 60),
+                                        ("3 min", 180), ("10 min", 600)],
+                              value: $settings.agentCooldownSeconds,
+                              accent: settings.accent)
+                }
+            }
             // Apartado: cuánto dura cada aviso.
             SettingsCard(label: tr("set.durations"), icon: "stopwatch.fill", accent: settings.accent) {
                 VStack(spacing: 2) {
@@ -2241,6 +2255,120 @@ private struct IconToggleRow: View {
 /// de filas (icono 28 + etiqueta + control a la derecha): antes no
 /// tenía icono ni relleno, así que el valor caía en otra columna que
 /// la de los toggles de la misma tarjeta.
+/// Pausa de avisos de agentes: mientras dura, ni píldoras ni Telegram/
+/// WhatsApp de agentes (los recordatorios no se tocan). Al estar en
+/// pausa, el botón pasa a «Reanudar» y dice hasta cuándo dura.
+private struct AgentCalmRow: View {
+    @ObservedObject private var settings = NotchSettings.shared
+    var accent: Color
+
+    var body: some View {
+        let quiet = settings.agentQuiet
+        return HStack(spacing: 10) {
+            SetIconBox(icon: "bell.slash.fill", accent: accent, on: true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(tr("set.calmPause"))
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color.white.opacity(0.85))
+                Text(quiet ? tr("set.calmUntil", untilLabel) : tr("set.calmSub"))
+                    .font(.caption2)
+                    .foregroundStyle(quiet ? accent : Color.white.opacity(0.45))
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            if quiet {
+                Button(tr("set.calmResume")) { settings.resumeAgentNotices() }
+                    .buttonStyle(NotchGhostButton(size: .mini, tint: accent))
+            } else {
+                HStack(spacing: 4) {
+                    preset(tr("set.calm15"), 900)
+                    preset(tr("set.calm1h"), 3600)
+                    preset(tr("set.calm8h"), 28800)
+                }
+            }
+        }
+        .padding(.horizontal, SetL.rowH)
+        .padding(.vertical, SetL.rowV)
+    }
+
+    private var untilLabel: String {
+        NotchDateFmt.hourMinute.string(
+            from: Date(timeIntervalSince1970: settings.agentQuietUntil))
+    }
+
+    private func preset(_ label: String, _ seconds: TimeInterval) -> some View {
+        Button {
+            settings.pauseAgentNotices(for: seconds)
+        } label: {
+            Text(label)
+                .font(.notchMono(9))
+                .foregroundStyle(Color.white.opacity(0.78))
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(Capsule().fill(Color.white.opacity(0.07)))
+                .overlay(Capsule().strokeBorder(Theme.hairline, lineWidth: 1))
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .help(tr("set.calmPause"))
+    }
+}
+
+/// Fila con presets numéricos en cápsulas: para valores que se eligen
+/// de un vistazo (enfriamiento), mejor que un ± que hay que pulsar
+/// diez veces. La opción activa se enciende en acento.
+private struct PresetRow: View {
+    var icon: String
+    var label: String
+    var subtitle: String? = nil
+    var options: [(label: String, value: Double)]
+    @Binding var value: Double
+    var accent: Color
+
+    var body: some View {
+        HStack(spacing: 10) {
+            SetIconBox(icon: icon, accent: accent, on: true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(label)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color.white.opacity(0.85))
+                if let subtitle {
+                    Text(subtitle)
+                        .font(.caption2)
+                        .foregroundStyle(Color.white.opacity(0.45))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+            }
+            Spacer(minLength: 8)
+            HStack(spacing: 4) {
+                ForEach(options.indices, id: \.self) { i in
+                    let opt = options[i]
+                    let on = abs(opt.value - value) < 0.5
+                    Button {
+                        value = opt.value
+                    } label: {
+                        Text(opt.label)
+                            .font(.notchMono(9))
+                            .foregroundStyle(on ? accent : Color.white.opacity(0.6))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 3)
+                            .background(Capsule().fill(on ? accent.opacity(0.15)
+                                                      : Color.white.opacity(0.05)))
+                            .overlay(Capsule().strokeBorder(
+                                on ? accent.opacity(0.5) : Theme.hairline,
+                                lineWidth: 1))
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(.horizontal, SetL.rowH)
+        .padding(.vertical, SetL.rowV)
+    }
+}
+
 private struct DurationRow: View {
     var icon: String = "slider.horizontal.3"
     var label: String
@@ -2418,6 +2546,8 @@ private enum NotchNews {
     }
 
     static let releases: [Release] = [
+        Release(version: "v1.8.5", date: "16 dic 2026", bullets: [
+            "news.v185a", "news.v185b"]),
         Release(version: "v1.8.4", date: "16 dic 2026", bullets: [
             "news.v184a", "news.v184b"]),
         Release(version: "v1.8.3", date: "15 dic 2026", bullets: [
