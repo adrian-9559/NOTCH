@@ -252,6 +252,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     private func rebuildWindow() {
+        // Si el panel estaba abierto (p. ej. reconfiguración de
+        // pantallas en mitad del scroll), se reabre: antes se perdía en
+        // silencio y aparecía el notch cerrado en su lugar.
+        let wasVisible = windowController?.isVisible == true
         let root = NotchRootView(
             store: store,
             extraTabs: Self.extraTabs(),
@@ -261,6 +265,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             onOpen: { [weak self] s in self?.open(session: s) }
         )
         windowController = NotchWindowController(content: root)
+        fputs("NOTCH-PANEL rebuild wasVisible=\(wasVisible)\n", stderr)
+        if wasVisible { showPanel() }
     }
 
     /// Los lotes 2-5 registran aquí sus vistas sin tocar NotchRootView.

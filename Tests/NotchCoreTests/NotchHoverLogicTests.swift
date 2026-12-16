@@ -18,4 +18,21 @@ final class NotchHoverLogicTests: XCTestCase {
         // Abierto por menú con el ratón fuera: no se toca hasta entrar una vez.
         XCTAssertEqual(HoverLogic.decide(visible: true, inNotch: false, inPanel: false, armed: false, outsideElapsed: 9), .none)
     }
+
+    /// El cursor NO se ha movido desde que estaba dentro: se ha movido
+    /// la ventana (el contenido cambia de altura solo al hacer scroll),
+    /// no el usuario. Cerrar aquí plantaba el notch cerrado encima del
+    /// panel en mitad del scroll.
+    func testOpenStaysWhenWindowMovedUnderStillCursor() {
+        XCTAssertEqual(HoverLogic.decide(visible: true, inNotch: false, inPanel: false,
+                                         armed: true, outsideElapsed: 9,
+                                         mouseStill: true), .none)
+        // En cuanto el cursor se mueve fuera, la gracia manda.
+        XCTAssertEqual(HoverLogic.decide(visible: true, inNotch: false, inPanel: false,
+                                         armed: true, outsideElapsed: 9,
+                                         mouseStill: false), .hide)
+        XCTAssertEqual(HoverLogic.decide(visible: true, inNotch: false, inPanel: false,
+                                         armed: true, outsideElapsed: 0.2,
+                                         mouseStill: false), .none)
+    }
 }
