@@ -164,50 +164,80 @@ struct NotchRootView: View {
     /// ninguna queda inalcanzable sin pasar por Ajustes.
     @ViewBuilder
     private func overflowMenu(_ items: [(title: String, view: AnyView)]) -> some View {
-        Menu {
-            ForEach(items, id: \.title) { tab in
-                let tabId = NotchTab(rawValue: tab.title)
-                Button {
-                    withAnimation(.snappy(duration: 0.22)) {
-                        selectedTitle = tab.title
-                        fputs("NOTCH-TAB → \(tab.title) (⋯)\n", stderr)
+        let hovered = navHover.tab == "__overflow"
+        return ZStack(alignment: .bottom) {
+            VStack(spacing: 0) {
+                Menu {
+                    ForEach(items, id: \.title) { tab in
+                        let tabId = NotchTab(rawValue: tab.title)
+                        Button {
+                            withAnimation(.snappy(duration: 0.22)) {
+                                selectedTitle = tab.title
+                                fputs("NOTCH-TAB → \(tab.title) (⋯)\n", stderr)
+                            }
+                        } label: {
+                            if selectedTitle == tab.title {
+                                Label(tabId?.title ?? tab.title, systemImage: "checkmark")
+                            } else {
+                                Text(tabId?.title ?? tab.title)
+                            }
+                        }
+                    }
+                    Divider()
+                    Button {
+                        SettingsWindowController.shared.show()
+                    } label: {
+                        Label(tr("set.title"), systemImage: "gearshape")
                     }
                 } label: {
-                    if selectedTitle == tab.title {
-                        Label(tabId?.title ?? tab.title, systemImage: "checkmark")
-                    } else {
-                        Text(tabId?.title ?? tab.title)
-                    }
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(hovered ? Theme.ink
+                                         : Color.white.opacity(0.60))
                 }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                // El frame va FUERA del menú: el botón borderless mide
+                // lo que mide el icono (~13 pt), y la placa salía más
+                // baja que la del engranaje. Con el alto fijado aquí,
+                // ambas comparten el mismo compás.
+                .frame(width: 24, height: 21)
+                // La placa va fuera del menú: `borderlessButton`
+                // descarta cualquier fondo puesto dentro del label.
+                .background(
+                    RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                        .fill(hovered ? Theme.surfaceHi : Theme.surface)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                        .strokeBorder(hovered ? Theme.hairlineStrong
+                                      : Theme.hairline, lineWidth: 1)
+                )
+                // Renglón vacío: mismo compás que las estaciones.
+                Color.clear.frame(height: 9)
             }
-            Divider()
-            Button {
-                SettingsWindowController.shared.show()
-            } label: {
-                Label(tr("set.title"), systemImage: "gearshape")
-            }
-        } label: {
-            Image(systemName: "ellipsis")
-                .font(.system(size: 9, weight: .bold))
-                .frame(width: 26, height: 22)
+            // Lengüeta gemela de la de ajustes.
+            Capsule(style: .continuous)
+                .fill(hovered ? settings.accent
+                      : Color.white.opacity(0.12))
+                .frame(width: hovered ? 10 : 6, height: 1.5)
+                .shadow(color: hovered ? settings.accent.opacity(0.55)
+                        : .clear, radius: 3)
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        // La ranura va FUERA del menú: `menuStyle(.borderlessButton)`
-        // descarta el background puesto dentro del label, y el botón
-        // se quedaba sin fondo (a diferencia del resto de ranuras).
-        .padding(.horizontal, 2)
-        .padding(.vertical, 1)
+        .frame(width: 26, height: NavButton.height)
         .background(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(Theme.surface)
+            GeometryReader { geo in
+                Color.clear.preference(
+                    key: NavFramesKey.self,
+                    value: ["__overflow": geo.frame(in: .global)]
+                )
+            }
         )
-        .overlay(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .strokeBorder(Theme.hairlineStrong, lineWidth: 1)
-        )
+        .contentShape(Rectangle())
         .help(tr("nav.more"))
+        // El ancho reservado en NavLayout incluye el aire de la placa.
+        .frame(width: NavLayout.overflowWidth)
     }
 
     /// Insignia de tareas: icono + contador (neutra al idioma, para
@@ -456,23 +486,20 @@ struct NotchRootView: View {
                                 Button {
                                     SettingsWindowController.shared.show()
                                 } label: {
-                                    Image(systemName: "gearshape")
-                                        .font(.system(size: 11, weight: .medium))
-                                        .frame(width: 26, height: 22)
+                                    NavAuxPlate(icon: "gearshape",
+                                                help: tr("set.title"),
+                                                hovered: navHover.tab == "__gear")
                                         .background(
-                                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                                .fill(Theme.surface)
+                                            GeometryReader { geo in
+                                                Color.clear.preference(
+                                                    key: NavFramesKey.self,
+                                                    value: ["__gear": geo.frame(in: .global)]
+                                                )
+                                            }
                                         )
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                                .strokeBorder(Theme.hairlineStrong, lineWidth: 1)
-                                        )
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 1)
                                 }
                                 .buttonStyle(.plain)
-                                .foregroundStyle(Color.white.opacity(0.72))
-                                .help(tr("set.title"))
+                                .frame(width: NavLayout.gearWidth)
                             }
                             .frame(width: side, alignment: .trailing)
                         }
@@ -788,6 +815,56 @@ private struct NavBubble: View {
         .shadow(color: .black.opacity(0.55), radius: 6, y: 3)
         .offset(y: 32)
         .transition(.opacity.combined(with: .move(edge: .top)))
+    }
+}
+
+/// Mando auxiliar del riel (⋯ y ajustes): no es un apartado, así que
+/// no lleva estación numerada; lleva placa biselada en el mismo compás
+/// vertical que una ranura (icono 21 + renglón 9) y su propia lengüeta
+/// de medición, que se enciende en acento al pasar el ratón. Antes eran
+/// dos botones con relleno distinto y alturas distintas: parecían
+/// pegados al riel en vez de parte de él.
+private struct NavAuxPlate: View {
+    var icon: String
+    var help: String
+    /// Lo alimenta el hover por polling de la navbar (`onHover` no
+    /// dispara dentro de este panel).
+    var hovered: Bool
+    @ObservedObject private var settings = NotchSettings.shared
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            VStack(spacing: 0) {
+                Image(systemName: icon)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(hovered ? Theme.ink
+                                     : Color.white.opacity(0.60))
+                    .frame(width: 24, height: 20)
+                    .background(
+                        RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                            .fill(hovered ? Theme.surfaceHi : Theme.surface)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                            .strokeBorder(hovered ? Theme.hairlineStrong
+                                          : Theme.hairline, lineWidth: 1)
+                    )
+                    .frame(height: 21)
+                // Renglón vacío: alinea el icono con el de las
+                // estaciones (que ahí llevan su índice).
+                Color.clear.frame(height: 9)
+            }
+            // Lengüeta: la misma que la aguja de la estación activa,
+            // pero solo mientras el ratón está encima.
+            Capsule(style: .continuous)
+                .fill(hovered ? settings.accent : Color.white.opacity(0.12))
+                .frame(width: hovered ? 10 : 6, height: 1.5)
+                .shadow(color: hovered ? settings.accent.opacity(0.55) : .clear,
+                        radius: 3)
+        }
+        .frame(width: 26, height: NavButton.height)
+        .contentShape(Rectangle())
+        .help(help)
     }
 }
 
