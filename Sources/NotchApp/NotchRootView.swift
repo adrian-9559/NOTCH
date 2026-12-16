@@ -583,21 +583,26 @@ struct NotchRootView: View {
                             }
                             fputs("NOTCH-H h=\(h) clamp=\(clamped) target=\(targetHeight) shown=\(shownHeight) tab=\(selectedTitle)\n", stderr)
                         }
-                        // Interpola shownHeight → targetHeight a 60 fps: la
-                        // ventana sigue cada frame y el filo superior queda
-                        // anclado bajo el notch (withAnimation haría saltar
-                        // la ventana al valor final de golpe).
+                        // Interpola shownHeight → targetHeight a 60 fps con un
+                        // seguidor amortiguado (exponencial con tope por
+                        // frame): el ease-out cúbico arrancaba con una
+                        // patada de ~35 pt en un solo frame y el servo
+                        // entraba en resonancia ±30 pt al encadenar
+                        // cambios (filas que expiran, latencias que
+                        // llegan en mitad del scroll). Así no hay
+                        // sobrepaso ni rebotes: converge y se queda.
                         .task(id: targetHeight) {
-                            let from = shownHeight
                             let to = targetHeight
-                            guard abs(from - to) > 0.5 else { return }
-                            let steps = 16
-                            for i in 1...steps {
+                            guard abs(to - shownHeight) > 0.5 else { return }
+                            var cur = shownHeight
+                            while abs(to - cur) > 0.5 {
+                                let d = to - cur
+                                // 20 % de la distancia, topado a 24 pt:
+                                // rápido sin patada inicial.
+                                cur += min(max(d * 0.2, -24), 24)
+                                shownHeight = cur
                                 try? await Task.sleep(nanoseconds: 16_000_000)
                                 guard !Task.isCancelled else { return }
-                                let p = Double(i) / Double(steps)
-                                let eased = 1 - (1 - p) * (1 - p) * (1 - p) // ease-out
-                                shownHeight = from + (to - from) * CGFloat(eased)
                             }
                             shownHeight = to
                         }

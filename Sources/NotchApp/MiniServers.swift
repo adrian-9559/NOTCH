@@ -252,8 +252,12 @@ final class ServersStore: ObservableObject {
                 }
             }
             let first = entries
-            // Pinta ya: con el estado real y sin esperar a HTTP.
-            DispatchQueue.main.async { self.items = first }
+            // Pinta ya: con el estado real y sin esperar a HTTP. Si nada
+            // visible cambió (el caso común cada 5 s), no se republica:
+            // republicar re-renderiza la pestaña en mitad del scroll.
+            DispatchQueue.main.async {
+                if self.items != first { self.items = first }
+            }
 
             var anyNew = false
             for i in entries.indices

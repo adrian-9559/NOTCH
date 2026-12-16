@@ -105,8 +105,11 @@ final class OpenCodeFeed: ObservableObject {
             let rows = OpenCodeReader.recent(limit: 200, withinHours: 720)
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.sessions = rows
                 self.busy = false
+                // Sin cambios no se republica: republicar re-renderiza
+                // la pestaña Agentes en mitad del scroll.
+                guard self.sessions != rows else { return }
+                self.sessions = rows
                 let p = rows.filter { $0.parent == nil }.count
                 let line = "n=\(rows.count) principal=\(p) sub=\(rows.count - p)"
                 if line != self.lastLog {
