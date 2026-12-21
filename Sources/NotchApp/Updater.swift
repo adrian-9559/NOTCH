@@ -9,7 +9,7 @@ import Foundation
 /// continuo» en docs/DEVELOPER.md) y hay que añadir su entrada en
 /// `NotchNews.releases`.
 enum AppVersion {
-    static let current = "v1.8.6"
+    static let current = "v1.8.7"
 }
 
 /// Comprueba y aplica actualizaciones desde GitHub.
@@ -193,8 +193,16 @@ enum NotchUpdater {
             ditto.waitUntilExit()
             guard ditto.terminationStatus == 0 else { completion(.failure(.malformed)); return }
 
-            let newApp = tmp.appendingPathComponent("NOTCH.app")
-            guard fm.fileExists(atPath: newApp.path) else { completion(.failure(.noZip)); return }
+            // El zip trae NotchApp.app (Scripts/make-release.sh); NOTCH.app
+            // solo existe si el usuario renombró la app instalada. Se busca
+            // cualquier .app descomprimido, con preferencia por esos dos.
+            let candidates = ["NOTCH.app", "NotchApp.app"]
+                .map { tmp.appendingPathComponent($0) }
+            let looseApp = (try? fm.contentsOfDirectory(atPath: tmp.path))?
+                .filter { $0.hasSuffix(".app") }.sorted()
+                .first.map { tmp.appendingPathComponent($0) }
+            guard let newApp = candidates.first(where: { fm.fileExists(atPath: $0.path) })
+                ?? looseApp else { completion(.failure(.noZip)); return }
             // Descuarentena: el zip descargado llega marcado y Gatekeeper
             // volvería a quejarse de la app nueva.
             let xattr = Process()
