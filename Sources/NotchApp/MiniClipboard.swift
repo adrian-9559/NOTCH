@@ -365,155 +365,10 @@ struct ClipPopupView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 6) {
-                Image(systemName: "clipboard.fill")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(NotchSettings.shared.accent)
-                Text(tr("clip.title"))
-                    .font(.notchMono(11))
-                    .foregroundStyle(Color.white.opacity(0.55))
-                    .kerning(1.2)
-                Spacer()
-                if !store.clips.isEmpty {
-                    Button { store.clear() } label: {
-                        Image(systemName: "trash")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(Color.white.opacity(0.45))
-                            .frame(width: 22, height: 22)
-                            .background(Circle().fill(Color.white.opacity(0.08)))
-                    }
-                    .buttonStyle(.plain)
-                    .help(tr("clip.clear"))
-                }
-                Text("Esc")
-                    .font(.notchMono(9))
-                    .foregroundStyle(Color.white.opacity(0.35))
-                    .padding(.horizontal, 5).padding(.vertical, 1)
-                    .background(RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(0.08)))
-            }
-            .padding(.horizontal, 12).padding(.top, 10)
-            // Arrastre manual: con NSHostingView de por medio el
-            // fondo de AppKit nunca recibe el clic, así que la
-            // cabecera mueve la ventana a mano (los botones y el
-            // buscador siguen intactos: el toque corto no arrastra).
-            .contentShape(Rectangle())
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 3)
-                    .onChanged { v in
-                        guard let win = ClipPopupCenter.shared.window else { return }
-                        if dragBase == nil { dragBase = win.frame.origin }
-                        var f = win.frame
-                        f.origin.x = (dragBase?.x ?? 0) + v.translation.width
-                        f.origin.y = (dragBase?.y ?? 0) - v.translation.height
-                        win.setFrame(f, display: true)
-                    }
-                    .onEnded { _ in dragBase = nil }
-            )
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 11))
-                    .foregroundStyle(Color.white.opacity(0.4))
-                TextField(tr("clip.search"), text: $query)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 13))
-                    .foregroundStyle(.white)
-                    .focused($searchFocused)
-                    .onSubmit { fireSelected() }
-                if !query.isEmpty {
-                    Button { query = ""; selected = 0 } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 11))
-                            .foregroundStyle(Color.white.opacity(0.4))
-                    }
-                    .buttonStyle(.plain)
-                } else {
-                    Text("/")
-                        .font(.notchMono(9))
-                        .foregroundStyle(Color.white.opacity(0.35))
-                        .padding(.horizontal, 5).padding(.vertical, 1)
-                        .background(RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(0.08)))
-                }
-            }
-            .padding(.horizontal, 10).padding(.vertical, 7)
-            .background(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(Color.white.opacity(0.06))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .stroke(searchFocused ? NotchSettings.shared.accent.opacity(0.5) : Color.white.opacity(0.09), lineWidth: 1)
-            )
-            .padding(.horizontal, 10)
-            if items.isEmpty {
-                Text(store.clips.isEmpty ? tr("clip.empty") : tr("clip.noResults"))
-                    .font(.system(size: 13)).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .padding(.vertical, 16)
-            } else {
-                ForEach(items.indices, id: \.self) { i in
-                    let clip = items[i]
-                    HStack(spacing: 8) {
-                        Text("\(i + 1)")
-                            .font(.notchMono(10))
-                            .foregroundStyle(Color.white.opacity(0.35))
-                            .frame(width: 14)
-                        Text(clip.text)
-                            .font(.system(size: 13))
-                            .foregroundStyle(Color.white.opacity(0.9))
-                            .lineLimit(2)
-                            .multilineTextAlignment(.leading)
-                        Spacer(minLength: 4)
-                        if hovered == clip.id || selected == i {
-                            Button {
-                                store.togglePin(clip)
-                            } label: {
-                                Image(systemName: clip.pinned ? "pin.fill" : "pin")
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(clip.pinned ? NotchSettings.shared.accent : Color.white.opacity(0.5))
-                                    .frame(width: 24, height: 24)
-                                    .background(Circle().fill(Color.white.opacity(0.08)))
-                            }
-                            .buttonStyle(.plain)
-                            .help(clip.pinned ? tr("clip.unpin") : tr("clip.pin"))
-                            Button {
-                                store.remove(clip)
-                                selected = min(selected, max(items.count - 2, 0))
-                            } label: {
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 9, weight: .semibold))
-                                    .foregroundStyle(Color.white.opacity(0.5))
-                                    .frame(width: 24, height: 24)
-                                    .background(Circle().fill(Color.white.opacity(0.08)))
-                            }
-                            .buttonStyle(.plain)
-                            .help(tr("clip.delete"))
-                        } else {
-                            Text(shortWhen(clip.date))
-                                .font(.notchMono(9))
-                                .foregroundStyle(Color.white.opacity(0.4))
-                        }
-                    }
-                    .padding(.horizontal, 10)
-                    .frame(height: ClipPopupMetrics.rowHeight, alignment: .center)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(i == selected
-                                  ? NotchSettings.shared.accent.opacity(0.22)
-                                  : (clip.pinned ? NotchSettings.shared.accent.opacity(0.08) : Color.clear))
-                    )
-                    .contentShape(Rectangle())
-                    .onTapGesture { fire(clip) }
-                    .onHover { h in
-                        hovered = h ? clip.id : (hovered == clip.id ? nil : hovered)
-                        if h { selected = i }
-                    }
-                }
-            }
-            Text(tr("clip.popupHint"))
-                .font(.notchMono(9))
-                .foregroundStyle(Color.white.opacity(0.3))
-                .frame(maxWidth: .infinity, alignment: .center)
-                .padding(.top, 2)
+            header
+            searchRow
+            listRows
+            footerHint
         }
         .padding(.bottom, 10)
         .background(
@@ -558,6 +413,173 @@ struct ClipPopupView: View {
             if !searchFocused { searchFocused = true }
             return .handled
         }
+    }
+
+    /// Cabecera del popup: título, borrar todo y Esc, con el arrastre manual.
+    /// (Subvista aparte: el `body` entero no lo type-chequea Xcode 26 a tiempo.)
+    private var header: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "clipboard.fill")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(NotchSettings.shared.accent)
+            Text(tr("clip.title"))
+                .font(.notchMono(11))
+                .foregroundStyle(Color.white.opacity(0.55))
+                .kerning(1.2)
+            Spacer()
+            if !store.clips.isEmpty {
+                Button { store.clear() } label: {
+                    Image(systemName: "trash")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Color.white.opacity(0.45))
+                        .frame(width: 22, height: 22)
+                        .background(Circle().fill(Color.white.opacity(0.08)))
+                }
+                .buttonStyle(.plain)
+                .help(tr("clip.clear"))
+            }
+            Text("Esc")
+                .font(.notchMono(9))
+                .foregroundStyle(Color.white.opacity(0.35))
+                .padding(.horizontal, 5).padding(.vertical, 1)
+                .background(RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(0.08)))
+        }
+        .padding(.horizontal, 12).padding(.top, 10)
+        // Arrastre manual: con NSHostingView de por medio el
+        // fondo de AppKit nunca recibe el clic, así que la
+        // cabecera mueve la ventana a mano (los botones y el
+        // buscador siguen intactos: el toque corto no arrastra).
+        .contentShape(Rectangle())
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 3)
+                .onChanged { v in
+                    guard let win = ClipPopupCenter.shared.window else { return }
+                    if dragBase == nil { dragBase = win.frame.origin }
+                    var f = win.frame
+                    f.origin.x = (dragBase?.x ?? 0) + v.translation.width
+                    f.origin.y = (dragBase?.y ?? 0) - v.translation.height
+                    win.setFrame(f, display: true)
+                }
+                .onEnded { _ in dragBase = nil }
+        )
+    }
+
+    private var searchRow: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 11))
+                .foregroundStyle(Color.white.opacity(0.4))
+            TextField(tr("clip.search"), text: $query)
+                .textFieldStyle(.plain)
+                .font(.system(size: 13))
+                .foregroundStyle(.white)
+                .focused($searchFocused)
+                .onSubmit { fireSelected() }
+            if !query.isEmpty {
+                Button { query = ""; selected = 0 } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color.white.opacity(0.4))
+                }
+                .buttonStyle(.plain)
+            } else {
+                Text("/")
+                    .font(.notchMono(9))
+                    .foregroundStyle(Color.white.opacity(0.35))
+                    .padding(.horizontal, 5).padding(.vertical, 1)
+                    .background(RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(0.08)))
+            }
+        }
+        .padding(.horizontal, 10).padding(.vertical, 7)
+        .background(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(Color.white.opacity(0.06))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .stroke(searchFocused ? NotchSettings.shared.accent.opacity(0.5) : Color.white.opacity(0.09), lineWidth: 1)
+        )
+        .padding(.horizontal, 10)
+    }
+
+    @ViewBuilder
+    private var listRows: some View {
+        if items.isEmpty {
+            Text(store.clips.isEmpty ? tr("clip.empty") : tr("clip.noResults"))
+                .font(.system(size: 13)).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .padding(.vertical, 16)
+        } else {
+            ForEach(items.indices, id: \.self) { i in
+                clipRow(i, items[i])
+            }
+        }
+    }
+
+    private func clipRow(_ i: Int, _ clip: ClipEntry) -> some View {
+        HStack(spacing: 8) {
+            Text("\(i + 1)")
+                .font(.notchMono(10))
+                .foregroundStyle(Color.white.opacity(0.35))
+                .frame(width: 14)
+            Text(clip.text)
+                .font(.system(size: 13))
+                .foregroundStyle(Color.white.opacity(0.9))
+                .lineLimit(2)
+                .multilineTextAlignment(.leading)
+            Spacer(minLength: 4)
+            if hovered == clip.id || selected == i {
+                Button {
+                    store.togglePin(clip)
+                } label: {
+                    Image(systemName: clip.pinned ? "pin.fill" : "pin")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(clip.pinned ? NotchSettings.shared.accent : Color.white.opacity(0.5))
+                        .frame(width: 24, height: 24)
+                        .background(Circle().fill(Color.white.opacity(0.08)))
+                }
+                .buttonStyle(.plain)
+                .help(clip.pinned ? tr("clip.unpin") : tr("clip.pin"))
+                Button {
+                    store.remove(clip)
+                    selected = min(selected, max(items.count - 2, 0))
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(Color.white.opacity(0.5))
+                        .frame(width: 24, height: 24)
+                        .background(Circle().fill(Color.white.opacity(0.08)))
+                }
+                .buttonStyle(.plain)
+                .help(tr("clip.delete"))
+            } else {
+                Text(shortWhen(clip.date))
+                    .font(.notchMono(9))
+                    .foregroundStyle(Color.white.opacity(0.4))
+            }
+        }
+        .padding(.horizontal, 10)
+        .frame(height: ClipPopupMetrics.rowHeight, alignment: .center)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(i == selected
+                      ? NotchSettings.shared.accent.opacity(0.22)
+                      : (clip.pinned ? NotchSettings.shared.accent.opacity(0.08) : Color.clear))
+        )
+        .contentShape(Rectangle())
+        .onTapGesture { fire(clip) }
+        .onHover { h in
+            hovered = h ? clip.id : (hovered == clip.id ? nil : hovered)
+            if h { selected = i }
+        }
+    }
+
+    private var footerHint: some View {
+        Text(tr("clip.popupHint"))
+            .font(.notchMono(9))
+            .foregroundStyle(Color.white.opacity(0.3))
+            .frame(maxWidth: .infinity, alignment: .center)
+            .padding(.top, 2)
     }
 
     /// Un solo disparo por apertura (el Enter del campo y el del
